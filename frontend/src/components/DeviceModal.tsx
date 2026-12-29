@@ -27,7 +27,7 @@ export function DeviceModal({
   const [inputDev, setInputDev] = useState(routing.input_device ?? "");
   const [monitorDev, setMonitorDev] = useState(routing.monitor_device ?? "");
   const [streamDev, setStreamDev] = useState(routing.stream_device ?? "");
-  const [blocksize, setBlocksize] = useState(routing.blocksize ?? 256);
+  const [blocksize, setBlocksize] = useState(routing.blocksize ?? 512);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -35,7 +35,7 @@ export function DeviceModal({
     setInputDev(routing.input_device ?? "");
     setMonitorDev(routing.monitor_device ?? "");
     setStreamDev(routing.stream_device ?? "");
-    setBlocksize(routing.blocksize ?? 256);
+    setBlocksize(routing.blocksize ?? 512);
     fetch("/api/devices")
       .then((r) => r.json())
       .then((d: AudioDevicesResponse) => setDevices(d))
@@ -151,9 +151,9 @@ export function DeviceModal({
               onChange={(e) => setBlocksize(Number(e.target.value))}
               className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100"
             >
-              <option value={128}>128 samples (~5–10ms — Siêu nhạy)</option>
-              <option value={256}>256 samples (~12–18ms — Khuyên dùng)</option>
-              <option value={512}>512 samples (~22–30ms — Ổn định tối đa)</option>
+              <option value={128}>128 samples (~5–8ms — Siêu nhạy)</option>
+              <option value={256}>256 samples (~8–12ms — Nhanh)</option>
+              <option value={512}>512 samples (~11–16ms — Khuyên dùng, sạch rè)</option>
             </select>
           </div>
 

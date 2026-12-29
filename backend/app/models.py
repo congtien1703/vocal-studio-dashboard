@@ -30,15 +30,15 @@ class SpaceParams(BaseModel):
 
 
 class ToneParams(BaseModel):
-    input_gain_db: float = Field(default=8.0, ge=-12.0, le=24.0)
+    input_gain_db: float = Field(default=4.5, ge=-12.0, le=24.0)
     highpass_hz: float = Field(default=100.0, ge=20.0, le=300.0)
-    gate_threshold_db: float = Field(default=-32.0, ge=-70.0, le=-10.0)
-    noise_reduction: float = Field(default=0.65, ge=0.0, le=1.0)
-    eq_low_db: float = Field(default=0.0, ge=-12.0, le=12.0)
+    gate_threshold_db: float = Field(default=-38.0, ge=-70.0, le=-10.0)
+    noise_reduction: float = Field(default=0.45, ge=0.0, le=1.0)
+    eq_low_db: float = Field(default=-1.0, ge=-12.0, le=12.0)
     eq_mid_db: float = Field(default=1.5, ge=-12.0, le=12.0)
     eq_high_db: float = Field(default=2.0, ge=-12.0, le=12.0)
-    compressor_amount: float = Field(default=0.50, ge=0.0, le=1.0)
-    deesser_amount: float = Field(default=0.30, ge=0.0, le=1.0)
+    compressor_amount: float = Field(default=0.45, ge=0.0, le=1.0)
+    deesser_amount: float = Field(default=0.35, ge=0.0, le=1.0)
 
 
 class MixerParams(BaseModel):
@@ -63,7 +63,7 @@ class RoutingParams(BaseModel):
     input_device: str | None = None
     monitor_device: str | None = None
     stream_device: str | None = None
-    blocksize: int = Field(default=256, ge=64, le=1024)
+    blocksize: int = Field(default=512, ge=64, le=1024)
 
 
 class RoutingStatus(BaseModel):
@@ -72,7 +72,7 @@ class RoutingStatus(BaseModel):
     input_device: str | None = None
     monitor_device: str | None = None
     stream_device: str | None = None
-    blocksize: int = 256
+    blocksize: int = 512
     warning: str | None = None
 
 

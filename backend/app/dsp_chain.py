@@ -64,43 +64,64 @@ class _HysteresisNoiseGate:
 
 
 class _AdaptiveDenoiser:
-    """Fast real-time spectral noise suppressor (Wiener gain with adaptive floor)."""
+    """50% Overlap-Add sqrt-Hann STFT spectral noise suppressor (zero block-edge buzz)."""
 
-    def __init__(self, block_size: int = 256) -> None:
-        self._nfft = max(256, block_size)
+    def __init__(self) -> None:
+        self._hop = 0
+        self._win: np.ndarray | None = None
+        self._prev_in: np.ndarray | None = None
+        self._prev_out: np.ndarray | None = None
         self._noise_psd: np.ndarray | None = None
         self._prev_gain: np.ndarray | None = None
+
+    def _init_for_hop(self, hop: int) -> None:
+        self._hop = hop
+        win_len = 2 * hop
+        # Periodic Hann window: w[0:hop]^2 + w[hop:2*hop]^2 === 1.0 (COLA-exact)
+        hann = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(win_len) / win_len))
+        self._win = np.sqrt(hann).astype(np.float32)
+        self._prev_in = np.zeros(hop, dtype=np.float32)
+        self._prev_out = np.zeros(hop, dtype=np.float32)
+        self._noise_psd = None
+        self._prev_gain = None
 
     def process(self, x: np.ndarray, strength: float) -> np.ndarray:
         n = x.size
         if n == 0 or strength <= 0.01:
             return x
-        nfft = 1 << (n - 1).bit_length()
-        spec = np.fft.rfft(x, n=nfft)
+        if n != self._hop or self._win is None or self._prev_in is None or self._prev_out is None:
+            self._init_for_hop(n)
+
+        assert self._win is not None and self._prev_in is not None and self._prev_out is not None
+        frame = np.concatenate([self._prev_in, x])
+        self._prev_in = x.copy()
+
+        windowed = frame * self._win
+        spec = np.fft.rfft(windowed)
         mag2 = (spec.real * spec.real + spec.imag * spec.imag) + 1e-12
 
         if self._noise_psd is None or self._noise_psd.size != mag2.size:
             self._noise_psd = mag2.copy()
             self._prev_gain = np.ones_like(mag2, dtype=np.float32)
 
-        # Track stationary background noise floor: fast downward, very slow upward
         is_lower = mag2 < self._noise_psd
         self._noise_psd = np.where(
             is_lower,
             0.85 * self._noise_psd + 0.15 * mag2,
-            0.992 * self._noise_psd + 0.008 * mag2,
+            0.994 * self._noise_psd + 0.006 * mag2,
         )
 
-        # Oversubtraction factor controlled by strength (0..1)
-        alpha = 1.0 + 3.2 * float(strength)
-        floor_gain = max(0.03, 1.0 - 0.96 * float(strength))
+        alpha = 0.8 + 2.4 * float(strength)
+        floor_gain = max(0.06, 1.0 - 0.92 * float(strength))
         snr_post = mag2 / (self._noise_psd + 1e-12)
         gain = np.maximum(floor_gain, 1.0 - alpha / np.maximum(snr_post, 1.0))
-        gain = (0.65 * self._prev_gain + 0.35 * gain).astype(np.float32)
+        gain = (0.72 * self._prev_gain + 0.28 * gain).astype(np.float32)
         self._prev_gain = gain
 
-        cleaned = np.fft.irfft(spec * gain, n=nfft)[:n]
-        return cleaned.astype(np.float32)
+        synth = np.fft.irfft(spec * gain, n=2 * n).astype(np.float32) * self._win
+        out = self._prev_out + synth[:n]
+        self._prev_out = synth[n:].copy()
+        return out.astype(np.float32)
 
 
 class _DualTapPitchShifter:
@@ -225,8 +246,8 @@ class VocalDspChain:
         self._eq_high = HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.0)
         self._deesser = PeakFilter(cutoff_frequency_hz=6800.0, gain_db=-1.5, q=2.5)
         self._comp = Compressor(threshold_db=-18.0, ratio=3.5, attack_ms=6.0, release_ms=75.0)
-        self._makeup_gain = Gain(gain_db=4.5)
-        self._limiter = Limiter(threshold_db=-1.5, release_ms=60.0)
+        self._makeup_gain = Gain(gain_db=3.5)
+        self._limiter = Limiter(threshold_db=-2.0, release_ms=80.0)
         self._tone_board = Pedalboard(
             [
                 self._eq_low,
@@ -281,9 +302,9 @@ class VocalDspChain:
         self._eq_high.gain_db = t.eq_high_db
         self._deesser.gain_db = -6.0 * t.deesser_amount
 
-        self._comp.threshold_db = -12.0 - 16.0 * t.compressor_amount
-        self._comp.ratio = 1.8 + 4.5 * t.compressor_amount
-        self._makeup_gain.gain_db = 2.0 + 6.5 * t.compressor_amount
+        self._comp.threshold_db = -12.0 - 14.0 * t.compressor_amount
+        self._comp.ratio = 1.8 + 4.0 * t.compressor_amount
+        self._makeup_gain.gain_db = 1.5 + 4.5 * t.compressor_amount
 
         delay_ms = bpm_to_delay_ms(bpm, s.delay_division)
         if talk_mode or delay_ms <= 0.0 or s.delay_wet <= 0.0:

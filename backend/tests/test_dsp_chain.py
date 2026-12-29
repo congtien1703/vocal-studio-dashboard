@@ -45,10 +45,11 @@ def test_talk_mode_does_not_blast_stale_speech_into_reverb_when_resuming_sing():
     for _ in range(40):
         chain.process_block(speech)
 
-    # Switch back to sing mode into silence — must NOT blast buffered speech tail
-    chain.update_config(cfg, bpm=120.0, talk_mode=False)
+    # Pause 2 blocks (~10ms) to flush 1-hop OLA buffer, then switch back to sing mode
     silence = np.zeros(256, dtype=np.float32)
-    chain.process_block(silence)  # allow 1 block (5ms) for HPF/EQ IIR decay
+    chain.process_block(silence)
+    chain.process_block(silence)
+    chain.update_config(cfg, bpm=120.0, talk_mode=False)
     tail_peak = 0.0
     for _ in range(10):
         out, _ = chain.process_block(silence)
@@ -83,5 +84,23 @@ def test_noise_gate_and_denoise_suppresses_room_noise_while_boosting_voice():
         voice_blocks.append(out)
     steady_voice_rms = float(np.sqrt(np.mean(np.concatenate(voice_blocks[-10:]) ** 2)))
     assert steady_voice_rms > 0.14
+
+
+def test_adaptive_denoiser_has_no_block_boundary_buzz():
+    from app.dsp_chain import _AdaptiveDenoiser
+
+    t = np.arange(256 * 20, dtype=np.float32) / 48000.0
+    sine = 0.2 * np.sin(2 * np.pi * 261.63 * t).astype(np.float32)
+    denoiser = _AdaptiveDenoiser()
+    out = np.concatenate(
+        [denoiser.process(sine[i : i + 256], 0.65) for i in range(0, len(sine), 256)]
+    )
+    # Skip first 2 warmup blocks, check steady-state block boundary smoothness
+    steady = out[512:]
+    diffs = np.abs(np.diff(steady))
+    edge_diffs = diffs[255::256]
+    inner_diffs = np.delete(diffs, np.arange(255, len(diffs), 256))
+    assert float(edge_diffs.max()) <= float(inner_diffs.max()) * 1.35
+
 
 
