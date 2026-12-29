@@ -82,3 +82,23 @@ def test_resolve_demucs_finds_venv_sibling_binary(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
     assert resolve_demucs_bin() == str(fake_demucs)
 
+
+def test_build_yt_dlp_base_cmd_uses_venv_and_node_runtime(tmp_path: Path, monkeypatch):
+    from app.youtube_service import build_yt_dlp_base_cmd
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_py = fake_bin / "python"
+    fake_ytdlp = fake_bin / "yt-dlp"
+    fake_py.write_text("", encoding="utf-8")
+    fake_ytdlp.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_ytdlp.chmod(0o755)
+
+    monkeypatch.setattr("sys.executable", str(fake_py))
+    monkeypatch.setattr("shutil.which", lambda cmd: "/usr/local/bin/node" if cmd == "node" else None)
+    cmd = build_yt_dlp_base_cmd()
+    assert cmd[0] == str(fake_ytdlp)
+    assert "--js-runtimes" in cmd
+    assert "node" in cmd
+
+

@@ -34,6 +34,20 @@ def resolve_demucs_bin() -> str | None:
     return shutil.which("demucs")
 
 
+def resolve_yt_dlp_bin() -> str:
+    sibling = Path(sys.executable).parent / "yt-dlp"
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return str(sibling)
+    return shutil.which("yt-dlp") or "yt-dlp"
+
+
+def build_yt_dlp_base_cmd() -> list[str]:
+    cmd = [resolve_yt_dlp_bin(), "--no-warnings"]
+    if shutil.which("node"):
+        cmd.extend(["--js-runtimes", "node", "--remote-components", "ejs:github"])
+    return cmd
+
+
 class SearchResult(BaseModel):
     video_id: str
     title: str
@@ -91,10 +105,9 @@ class YouTubeService:
         if not q:
             return []
         cmd = [
-            "yt-dlp",
+            *build_yt_dlp_base_cmd(),
             "--dump-json",
             "--flat-playlist",
-            "--no-warnings",
             f"ytsearch{limit}:{q}",
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
@@ -155,7 +168,7 @@ class YouTubeService:
 
         url = f"https://www.youtube.com/watch?v={video_id}"
         info_proc = subprocess.run(
-            ["yt-dlp", "--dump-single-json", "--no-playlist", "--no-warnings", url],
+            [*build_yt_dlp_base_cmd(), "--dump-single-json", "--no-playlist", url],
             capture_output=True,
             text=True,
             timeout=30,
@@ -176,11 +189,10 @@ class YouTubeService:
             raw_tpl = str(tdir / "raw.%(ext)s")
             dl_proc = subprocess.run(
                 [
-                    "yt-dlp",
+                    *build_yt_dlp_base_cmd(),
                     "-f",
                     "bestaudio/best",
                     "--no-playlist",
-                    "--no-warnings",
                     "-o",
                     raw_tpl,
                     url,
