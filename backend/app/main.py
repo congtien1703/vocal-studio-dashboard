@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.audio_engine import StudioAudioEngine
 from app.models import (
@@ -130,13 +131,23 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         status = engine.start_streams(req)
         return status
 
+    def _apply_patch_safe(raw_patch: dict[str, Any]) -> None:
+        patch = dict(raw_patch)
+        if "bpm" in patch:
+            raw_bpm = patch["bpm"]
+            if raw_bpm is None or isinstance(raw_bpm, bool):
+                raise ValueError("BPM phải là số hợp lệ từ 40 đến 240")
+            bpm_val = float(raw_bpm)
+            if not math.isfinite(bpm_val):
+                raise ValueError("BPM phải là số hữu hạn")
+            bpm_val = max(40.0, min(240.0, bpm_val))
+            patch["bpm"] = bpm_val
+            state_holder["bpm_override"] = bpm_val
+        engine.update_params(patch)
+
     @app.post("/api/mode/{mode}", response_model=StudioState)
     def switch_mode(mode: ModeName) -> StudioState:
         engine.set_mode(mode)
-        track: TrackInfo | None = state_holder["track"]
-        if track is not None:
-            bpm = state_holder["bpm_override"] or track.bpm
-            engine.set_track_musical_context(bpm, track.key, track.scale)
         return _current_state()
 
     @app.post("/api/mode/{mode}/reset", response_model=StudioState)
@@ -146,9 +157,10 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
 
     @app.post("/api/params", response_model=StudioState)
     def patch_params(patch: dict[str, Any]) -> StudioState:
-        if "bpm" in patch:
-            state_holder["bpm_override"] = float(patch["bpm"])
-        engine.update_params(patch)
+        try:
+            _apply_patch_safe(patch)
+        except (TypeError, ValueError, ValidationError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return _current_state()
 
     @app.post("/api/youtube/search")
@@ -185,12 +197,13 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         return youtube.start_vocal_separation(track.video_id)
 
     @app.get("/api/youtube/separate/status")
-    def yt_separate_status():
+    def yt_separate_status(video_id: str | None = None):
         track: TrackInfo | None = state_holder["track"]
-        if track is None:
+        target_vid = video_id or (track.video_id if track else None)
+        if not target_vid:
             raise HTTPException(status_code=400, detail="Chưa chọn bài nhạc YouTube")
-        status = youtube.get_separation_status(track.video_id)
-        if status.status == "ready":
+        status = youtube.get_separation_status(target_vid)
+        if status.status == "ready" and track and track.video_id == target_vid:
             track.beat_ready = True
         return status
 
@@ -204,12 +217,7 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
             raise HTTPException(
                 status_code=400, detail="Beat tách giọng chưa sẵn sàng"
             )
-        was_playing = engine.get_telemetry().is_playing
-        cur_sec = engine.get_clock_seconds()
-        await asyncio.to_thread(engine.load_pcm, target_path)
-        engine.seek(cur_sec)
-        if was_playing:
-            engine.play()
+        await asyncio.to_thread(engine.swap_pcm, target_path, True)
         track.source_mode = req.source_mode
         return _current_state()
 
@@ -279,10 +287,10 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
             while True:
                 msg = await ws.receive_json()
                 if msg.get("type") == "patch" and isinstance(msg.get("payload"), dict):
-                    payload = dict(msg["payload"])
-                    if "bpm" in payload:
-                        state_holder["bpm_override"] = float(payload["bpm"])
-                    engine.update_params(payload)
+                    try:
+                        _apply_patch_safe(msg["payload"])
+                    except (TypeError, ValueError, ValidationError) as exc:
+                        await ws.send_json({"type": "error", "detail": str(exc)})
         except WebSocketDisconnect:
             pass
         finally:

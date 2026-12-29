@@ -54,3 +54,31 @@ def test_vocal_separation_reports_unavailable_when_demucs_missing(
     )
     status = svc.start_vocal_separation("dQw4w9WgXcQ")
     assert status.status == "unavailable"
+
+
+def test_extract_video_id_accepts_live_and_rejects_spoofed_urls():
+    assert extract_video_id("https://www.youtube.com/live/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    for bad in (
+        "https://youtu.be/dQw4w9WgXcQEXTRA123",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQEXTRA",
+        "https://evil.example/?u=https://youtu.be/dQw4w9WgXcQ",
+    ):
+        with pytest.raises(ValueError):
+            extract_video_id(bad)
+
+
+def test_resolve_demucs_finds_venv_sibling_binary(tmp_path: Path, monkeypatch):
+    from app.youtube_service import resolve_demucs_bin
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_py = fake_bin / "python"
+    fake_demucs = fake_bin / "demucs"
+    fake_py.write_text("", encoding="utf-8")
+    fake_demucs.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_demucs.chmod(0o755)
+
+    monkeypatch.setattr("sys.executable", str(fake_py))
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+    assert resolve_demucs_bin() == str(fake_demucs)
+

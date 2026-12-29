@@ -109,10 +109,15 @@ def _detect_pitch_autocorr(buf: np.ndarray, sr: int) -> float:
 class VocalDspChain:
     def __init__(self, sample_rate: int = 48000) -> None:
         self.sample_rate = sample_rate
-        self._lock = threading.Lock()
-        self._config: ModeConfig = default_mode_config("hat_live")
-        self._bpm: float = 120.0
-        self._talk_mode: bool = False
+        self._snapshot: tuple[ModeConfig, float, bool] = (
+            default_mode_config("hat_live"),
+            120.0,
+            False,
+        )
+        self._applied_version = 0
+        self._pending_version = 1
+        self._fx_env = 1.0  # Smooth 0..1 envelope for click-free Talk/Sing toggle
+        self._was_talk_mode = False
 
         # Rolling pitch buffer (1024 samples ~= 21.3ms at 48kHz)
         self._pitch_ring = np.zeros(1024, dtype=np.float32)
@@ -141,34 +146,35 @@ class VocalDspChain:
         self._reverb = Reverb(room_size=0.55, damping=0.45, wet_level=0.28, dry_level=0.85, width=0.9)
         self._space_board = Pedalboard([self._delay, self._reverb])
 
-        self._apply_params_unlocked()
+        self._apply_params(self._snapshot[0], self._snapshot[1], self._snapshot[2])
 
     def set_plugin(self, plugin_path: str | None) -> bool:
         if not plugin_path:
-            with self._lock:
-                self._external_plugin = None
-                self._external_plugin_path = None
+            old = self._external_plugin
+            self._external_plugin = None
+            self._external_plugin_path = None
+            del old
             return True
         loaded = load_audio_plugin(plugin_path)
         if loaded is None:
             return False
-        with self._lock:
-            self._external_plugin = loaded
-            self._external_plugin_path = plugin_path
+        old = self._external_plugin
+        self._external_plugin = loaded
+        self._external_plugin_path = plugin_path
+        del old
         return True
 
     def update_config(
         self, config: ModeConfig, bpm: float, talk_mode: bool = False
     ) -> None:
-        with self._lock:
-            self._config = config.model_copy(deep=True)
-            self._bpm = max(40.0, min(240.0, float(bpm)))
-            self._talk_mode = bool(talk_mode)
-            self._apply_params_unlocked()
+        cfg_copy = config.model_copy(deep=True)
+        clamped_bpm = max(40.0, min(240.0, float(bpm)))
+        self._snapshot = (cfg_copy, clamped_bpm, bool(talk_mode))
+        self._pending_version += 1
 
-    def _apply_params_unlocked(self) -> None:
-        t = self._config.tone
-        s = self._config.space
+    def _apply_params(self, cfg: ModeConfig, bpm: float, talk_mode: bool) -> None:
+        t = cfg.tone
+        s = cfg.space
 
         self._gain.gain_db = t.input_gain_db
         self._hpf.cutoff_frequency_hz = t.highpass_hz
@@ -182,28 +188,27 @@ class VocalDspChain:
         self._comp.threshold_db = -10.0 - 18.0 * t.compressor_amount
         self._comp.ratio = 1.5 + 4.5 * t.compressor_amount
 
-        if self._talk_mode:
+        delay_ms = bpm_to_delay_ms(bpm, s.delay_division)
+        if talk_mode or delay_ms <= 0.0 or s.delay_wet <= 0.0:
             self._delay.mix = 0.0
+        else:
+            self._delay.delay_seconds = delay_ms / 1000.0
+            self._delay.feedback = s.delay_feedback
+            self._delay.mix = s.delay_wet
+
+        style_map = {
+            "room": (0.35, 0.60, 0.75),
+            "plate": (0.58, 0.35, 0.95),
+            "hall": (0.82, 0.45, 1.0),
+        }
+        base_size, damping, width = style_map.get(s.reverb_style, (0.55, 0.45, 0.9))
+        self._reverb.room_size = max(0.05, min(0.98, base_size * 0.5 + s.reverb_decay * 0.5))
+        self._reverb.damping = damping
+        self._reverb.width = width
+        if talk_mode:
             self._reverb.wet_level = 0.0
             self._reverb.dry_level = 1.0
         else:
-            delay_ms = bpm_to_delay_ms(self._bpm, s.delay_division)
-            if delay_ms <= 0.0 or s.delay_wet <= 0.0:
-                self._delay.mix = 0.0
-            else:
-                self._delay.delay_seconds = delay_ms / 1000.0
-                self._delay.feedback = s.delay_feedback
-                self._delay.mix = s.delay_wet
-
-            style_map = {
-                "room": (0.35, 0.60, 0.75),
-                "plate": (0.58, 0.35, 0.95),
-                "hall": (0.82, 0.45, 1.0),
-            }
-            base_size, damping, width = style_map.get(s.reverb_style, (0.55, 0.45, 0.9))
-            self._reverb.room_size = max(0.05, min(0.98, base_size * 0.5 + s.reverb_decay * 0.5))
-            self._reverb.damping = damping
-            self._reverb.width = width
             self._reverb.wet_level = s.reverb_wet
             self._reverb.dry_level = max(0.5, 1.0 - s.reverb_wet * 0.35)
 
@@ -213,63 +218,89 @@ class VocalDspChain:
         if n == 0:
             return np.zeros((0, 2), dtype=np.float32), PitchTelemetry(bypassed=True)
 
-        with self._lock:
-            pre = self._pre_board(x, self.sample_rate, reset=False)
+        cfg, bpm, talk_mode = self._snapshot
+        ver = self._pending_version
+        if ver != self._applied_version:
+            self._apply_params(cfg, bpm, talk_mode)
+            self._applied_version = ver
 
-            # Update rolling pitch ring
-            if n >= self._pitch_ring.size:
-                self._pitch_ring[:] = pre[-self._pitch_ring.size :]
+        pre = self._pre_board(x, self.sample_rate, reset=False)
+
+        # Update rolling pitch ring
+        if n >= self._pitch_ring.size:
+            self._pitch_ring[:] = pre[-self._pitch_ring.size :]
+        else:
+            self._pitch_ring[:-n] = self._pitch_ring[n:]
+            self._pitch_ring[-n:] = pre
+
+        # Smooth per-sample envelope for click-free Talk <-> Sing transitions (~25ms)
+        target_env = 0.0 if talk_mode else 1.0
+        ramp_step = min(1.0, float(n) / float(max(1, int(self.sample_rate * 0.025))))
+        next_env = self._fx_env + (target_env - self._fx_env) * ramp_step
+        env_curve = np.linspace(self._fx_env, next_env, n, dtype=np.float32)
+        self._fx_env = float(next_env)
+
+        at = cfg.auto_tune
+        at_active = at.enabled and not talk_mode
+        plugin = self._external_plugin
+
+        if not at_active:
+            self._smoothed_shift *= 0.5
+            pitched = pre
+            pitch_tel = PitchTelemetry(bypassed=True)
+        else:
+            f0 = _detect_pitch_autocorr(self._pitch_ring, self.sample_rate)
+            if f0 > 0.0:
+                q = quantize_pitch_to_scale(f0, at.key, at.scale)
+                alpha = 0.08 + 0.72 * at.retune_speed
+                target_shift = max(-4.0, min(4.0, q.semitone_shift))
+                self._smoothed_shift = (
+                    (1.0 - alpha) * self._smoothed_shift + alpha * target_shift
+                )
+                pitch_tel = PitchTelemetry(
+                    detected_hz=round(q.input_hz, 1),
+                    target_hz=round(q.target_hz, 1),
+                    input_note=q.input_note,
+                    target_note=q.target_note,
+                    cents_error=round(q.cents_error, 1),
+                    bypassed=False,
+                )
             else:
-                self._pitch_ring[:-n] = self._pitch_ring[n:]
-                self._pitch_ring[-n:] = pre
+                self._smoothed_shift *= 0.8
+                pitch_tel = PitchTelemetry(bypassed=False)
 
-            at = self._config.auto_tune
-            at_active = at.enabled and not self._talk_mode
-
-            if not at_active:
-                self._smoothed_shift *= 0.5
-                pitched = pre
-                pitch_tel = PitchTelemetry(bypassed=True)
-            else:
-                f0 = _detect_pitch_autocorr(self._pitch_ring, self.sample_rate)
-                if f0 > 0.0:
-                    q = quantize_pitch_to_scale(f0, at.key, at.scale)
-                    alpha = 0.08 + 0.72 * at.retune_speed
-                    target_shift = max(-4.0, min(4.0, q.semitone_shift))
-                    self._smoothed_shift = (
-                        (1.0 - alpha) * self._smoothed_shift + alpha * target_shift
-                    )
-                    pitch_tel = PitchTelemetry(
-                        detected_hz=round(q.input_hz, 1),
-                        target_hz=round(q.target_hz, 1),
-                        input_note=q.input_note,
-                        target_note=q.target_note,
-                        cents_error=round(q.cents_error, 1),
-                        bypassed=False,
-                    )
-                else:
-                    self._smoothed_shift *= 0.8
-                    pitch_tel = PitchTelemetry(bypassed=False)
-
-                if self._external_plugin is not None:
-                    try:
-                        wet = self._external_plugin(pre, self.sample_rate, reset=False)
-                        if wet.size == pre.size:
-                            wet_ratio = 1.0 - 0.5 * at.humanize
-                            pitched = (
-                                wet_ratio * wet.reshape(-1) + (1.0 - wet_ratio) * pre
-                            ).astype(np.float32)
-                        else:
-                            pitched = pre
-                    except Exception:
+            if plugin is not None:
+                try:
+                    wet = plugin(pre, self.sample_rate, reset=False)
+                    if wet.size == pre.size:
+                        wet_ratio = (1.0 - 0.5 * at.humanize) * env_curve
+                        pitched = (
+                            wet_ratio * wet.reshape(-1) + (1.0 - wet_ratio) * pre
+                        ).astype(np.float32)
+                    else:
                         pitched = pre
-                else:
-                    wet = self._pitch_shifter.process(pre, float(self._smoothed_shift))
-                    wet_ratio = 1.0 - 0.45 * at.humanize
-                    pitched = (wet_ratio * wet + (1.0 - wet_ratio) * pre).astype(np.float32)
+                except Exception:
+                    pitched = pre
+            else:
+                wet = self._pitch_shifter.process(pre, float(self._smoothed_shift))
+                wet_ratio = (1.0 - 0.45 * at.humanize) * env_curve
+                pitched = (wet_ratio * wet + (1.0 - wet_ratio) * pre).astype(np.float32)
 
-            toned = self._tone_board(pitched, self.sample_rate, reset=False)
-            stereo_in = np.stack([toned, toned], axis=0)  # (2, N) for pedalboard stereo reverb
-            spaced = self._space_board(stereo_in, self.sample_rate, reset=False)
-            out = np.nan_to_num(spaced.T, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
-            return out, pitch_tel
+        toned = self._tone_board(pitched, self.sample_rate, reset=False)
+        dry_stereo = np.stack([toned, toned], axis=0)
+
+        if talk_mode:
+            # Never feed dry talking speech into delay/reverb tail buffers
+            if not self._was_talk_mode:
+                self._space_board.reset()
+                self._was_talk_mode = True
+            spaced = dry_stereo
+        else:
+            if self._was_talk_mode:
+                self._space_board.reset()
+                self._was_talk_mode = False
+            wet_spaced = self._space_board(dry_stereo, self.sample_rate, reset=False)
+            spaced = dry_stereo * (1.0 - env_curve) + wet_spaced * env_curve
+
+        out = np.nan_to_num(spaced.T, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+        return out, pitch_tel

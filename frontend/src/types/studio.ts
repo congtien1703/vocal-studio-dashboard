@@ -58,6 +58,7 @@ export interface RoutingStatus {
   input_device: string | null;
   monitor_device: string | null;
   stream_device: string | null;
+  blocksize: number;
   warning: string | null;
 }
 

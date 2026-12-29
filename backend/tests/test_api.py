@@ -24,3 +24,16 @@ def test_websocket_receives_telemetry_and_applies_patch(tmp_path: Path):
         assert msg["type"] == "telemetry"
         assert "vocal_vu" in msg["payload"]
         assert "clock_sec" in msg["payload"]
+
+
+def test_invalid_bpm_patch_returns_400_and_keeps_websocket_alive(tmp_path: Path):
+    client = TestClient(create_app(data_dir=tmp_path, dry_run=True))
+    bad = client.post("/api/params", json={"bpm": None})
+    assert bad.status_code == 400
+
+    with client.websocket_connect("/ws/studio") as ws:
+        ws.send_json({"type": "patch", "payload": {"bpm": None}})
+        ws.send_json({"type": "patch", "payload": {"bpm": 128}})
+        msg = ws.receive_json()
+        assert msg["type"] == "telemetry"
+

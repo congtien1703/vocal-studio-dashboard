@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Literal
+from urllib.parse import parse_qs, urlparse
 
 from pydantic import BaseModel
 
@@ -14,12 +17,21 @@ from app.analyzer_service import analyze_audio_file
 from app.models import AudioSourceMode, TrackInfo
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
-_URL_PATTERNS = (
-    re.compile(r"(?:youtube\.com/watch\?.*?\bv=)([A-Za-z0-9_-]{11})"),
-    re.compile(r"(?:youtu\.be/)([A-Za-z0-9_-]{11})"),
-    re.compile(r"(?:youtube\.com/shorts/)([A-Za-z0-9_-]{11})"),
-    re.compile(r"(?:youtube\.com/embed/)([A-Za-z0-9_-]{11})"),
-)
+_ALLOWED_YT_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+}
+
+
+def resolve_demucs_bin() -> str | None:
+    sibling = Path(sys.executable).parent / "demucs"
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return str(sibling)
+    return shutil.which("demucs")
 
 
 class SearchResult(BaseModel):
@@ -41,10 +53,27 @@ def extract_video_id(url_or_id: str) -> str:
     raw = url_or_id.strip()
     if _VIDEO_ID_RE.match(raw):
         return raw
-    for pattern in _URL_PATTERNS:
-        m = pattern.search(raw)
-        if m:
-            return m.group(1)
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or host not in _ALLOWED_YT_HOSTS:
+        raise ValueError(f"Invalid YouTube URL or video ID: {url_or_id!r}")
+
+    candidate: str | None = None
+    path_parts = [p for p in parsed.path.split("/") if p]
+
+    if host.endswith("youtu.be"):
+        if len(path_parts) >= 1:
+            candidate = path_parts[0]
+    else:
+        if parsed.path == "/watch":
+            v_list = parse_qs(parsed.query).get("v")
+            if v_list:
+                candidate = v_list[0]
+        elif len(path_parts) >= 2 and path_parts[0] in {"shorts", "embed", "live"}:
+            candidate = path_parts[1]
+
+    if candidate and _VIDEO_ID_RE.match(candidate):
+        return candidate
     raise ValueError(f"Invalid YouTube URL or video ID: {url_or_id!r}")
 
 
@@ -215,7 +244,8 @@ class YouTubeService:
         if beat_path.exists():
             return SeparationStatus(video_id=vid, status="ready", message="Beat ready")
 
-        if shutil.which("demucs") is None:
+        demucs_bin = resolve_demucs_bin()
+        if demucs_bin is None:
             return SeparationStatus(
                 video_id=vid,
                 status="unavailable",
@@ -240,7 +270,7 @@ class YouTubeService:
                 out_dir = tdir / "demucs_out"
                 proc = subprocess.run(
                     [
-                        "demucs",
+                        demucs_bin,
                         "--two-stems=vocals",
                         "-o",
                         str(out_dir),
@@ -301,7 +331,7 @@ class YouTubeService:
                 return SeparationStatus(
                     video_id=vid, status="error", message=self._sep_errors[vid]
                 )
-        if shutil.which("demucs") is None:
+        if resolve_demucs_bin() is None:
             return SeparationStatus(
                 video_id=vid,
                 status="unavailable",

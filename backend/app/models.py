@@ -71,6 +71,7 @@ class RoutingStatus(BaseModel):
     input_device: str | None = None
     monitor_device: str | None = None
     stream_device: str | None = None
+    blocksize: int = 256
     warning: str | None = None
 
 

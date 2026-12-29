@@ -27,16 +27,20 @@ export function DeviceModal({
   const [inputDev, setInputDev] = useState(routing.input_device ?? "");
   const [monitorDev, setMonitorDev] = useState(routing.monitor_device ?? "");
   const [streamDev, setStreamDev] = useState(routing.stream_device ?? "");
-  const [blocksize, setBlocksize] = useState(256);
+  const [blocksize, setBlocksize] = useState(routing.blocksize ?? 256);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setInputDev(routing.input_device ?? "");
+    setMonitorDev(routing.monitor_device ?? "");
+    setStreamDev(routing.stream_device ?? "");
+    setBlocksize(routing.blocksize ?? 256);
     fetch("/api/devices")
       .then((r) => r.json())
       .then((d: AudioDevicesResponse) => setDevices(d))
       .catch(() => {});
-  }, [open]);
+  }, [open, routing]);
 
   if (!open) return null;
 

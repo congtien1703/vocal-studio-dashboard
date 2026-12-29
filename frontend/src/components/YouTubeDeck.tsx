@@ -34,10 +34,12 @@ declare global {
 
 interface YTPlayer {
   loadVideoById: (id: string) => void;
+  cueVideoById: (id: string) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   seekTo: (sec: number, allowSeekAhead?: boolean) => void;
   getCurrentTime: () => number;
+  getPlayerState?: () => number;
   mute: () => void;
   destroy: () => void;
 }
@@ -71,9 +73,26 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
   const playerElRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayer | null>(null);
   const lastResyncRef = useRef<number>(0);
+  const sepPollRef = useRef<number | null>(null);
 
   const track = state.track;
   const activeBpm = state.bpm_override ?? track?.bpm ?? 120;
+  const [bpmDraft, setBpmDraft] = useState<string>(String(activeBpm));
+
+  useEffect(() => {
+    setBpmDraft(String(activeBpm));
+  }, [activeBpm]);
+
+  // Cleanup separation poll on unmount or track switch
+  useEffect(() => {
+    return () => {
+      if (sepPollRef.current !== null) {
+        window.clearInterval(sepPollRef.current);
+        sepPollRef.current = null;
+      }
+      setSeparating(false);
+    };
+  }, [track?.video_id]);
 
   // Load YouTube IFrame API once
   useEffect(() => {
@@ -90,9 +109,9 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
     const mountPlayer = () => {
       if (!window.YT?.Player || !playerElRef.current) return;
       if (ytPlayerRef.current) {
-        ytPlayerRef.current.loadVideoById(track.video_id);
+        ytPlayerRef.current.cueVideoById(track.video_id);
         ytPlayerRef.current.mute();
-        ytPlayerRef.current.pauseVideo();
+        lastResyncRef.current = performance.now();
         return;
       }
       ytPlayerRef.current = new window.YT.Player(playerElRef.current, {
@@ -121,7 +140,7 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
     }
   }, [track?.video_id]);
 
-  // Synchronize muted YouTube Karaoke video with authoritative backend audio clock
+  // Play/pause/mute control keyed ONLY on is_playing & video_id (no 30Hz postMessage spam)
   useEffect(() => {
     const player = ytPlayerRef.current;
     if (!player || !track) return;
@@ -129,19 +148,38 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
       player.mute();
       if (telemetry.is_playing) {
         player.playVideo();
-        const cur = player.getCurrentTime?.() ?? 0;
-        const now = performance.now();
-        if (shouldResyncVideo(telemetry.clock_sec, cur, lastResyncRef.current, now)) {
-          player.seekTo(telemetry.clock_sec, true);
-          lastResyncRef.current = now;
-        }
       } else {
         player.pauseVideo();
       }
     } catch {
       // player still initializing
     }
-  }, [telemetry.is_playing, telemetry.clock_sec, track]);
+  }, [telemetry.is_playing, track?.video_id]);
+
+  // Drift resync only when actively playing & outside cooldown
+  useEffect(() => {
+    const player = ytPlayerRef.current;
+    if (!player || !track || !telemetry.is_playing) return;
+    try {
+      const cur = player.getCurrentTime?.() ?? 0;
+      const pState = player.getPlayerState?.() ?? 1;
+      const now = performance.now();
+      if (
+        shouldResyncVideo(
+          telemetry.clock_sec,
+          cur,
+          lastResyncRef.current,
+          now,
+          pState
+        )
+      ) {
+        player.seekTo(telemetry.clock_sec, true);
+        lastResyncRef.current = now;
+      }
+    } catch {
+      // player still initializing
+    }
+  }, [telemetry.clock_sec, telemetry.is_playing, track?.video_id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -198,6 +236,7 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
   };
 
   const handleSeek = async (sec: number) => {
+    lastResyncRef.current = performance.now();
     await fetch("/api/transport/seek", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -207,6 +246,12 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
   };
 
   const handleSeparate = async () => {
+    if (!track) return;
+    const targetVideoId = track.video_id;
+    if (sepPollRef.current !== null) {
+      window.clearInterval(sepPollRef.current);
+      sepPollRef.current = null;
+    }
     setSeparating(true);
     setSepMsg(null);
     try {
@@ -214,16 +259,35 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
       const data = await res.json();
       setSepMsg(data.message || data.status);
       if (data.status === "processing") {
-        const poll = window.setInterval(async () => {
-          const st = await fetch("/api/youtube/separate/status").then((r) => r.json());
-          setSepMsg(st.message || st.status);
-          if (st.status === "ready" || st.status === "error" || st.status === "unavailable") {
-            window.clearInterval(poll);
-            setSeparating(false);
-            if (st.status === "ready") {
-              const s = await fetch("/api/state").then((r) => r.json());
-              onTrackLoaded(s);
+        sepPollRef.current = window.setInterval(async () => {
+          try {
+            const stRes = await fetch(
+              `/api/youtube/separate/status?video_id=${encodeURIComponent(targetVideoId)}`
+            );
+            const st = await stRes.json();
+            setSepMsg(st.message || st.status);
+            if (
+              st.status === "ready" ||
+              st.status === "error" ||
+              st.status === "unavailable"
+            ) {
+              if (sepPollRef.current !== null) {
+                window.clearInterval(sepPollRef.current);
+                sepPollRef.current = null;
+              }
+              setSeparating(false);
+              if (st.status === "ready") {
+                const s = await fetch("/api/state").then((r) => r.json());
+                onTrackLoaded(s);
+              }
             }
+          } catch {
+            if (sepPollRef.current !== null) {
+              window.clearInterval(sepPollRef.current);
+              sepPollRef.current = null;
+            }
+            setSeparating(false);
+            setSepMsg("Mất kết nối khi kiểm tra tiến độ tách giọng");
           }
         }, 2500);
       } else {
@@ -383,8 +447,16 @@ export function YouTubeDeck({ state, telemetry, onTrackLoaded, onPatch }: Props)
                 min={40}
                 max={240}
                 step={0.5}
-                value={activeBpm}
-                onChange={(e) => onPatch({ bpm: Number(e.target.value) })}
+                value={bpmDraft}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBpmDraft(val);
+                  const num = Number(val);
+                  if (val.trim() !== "" && Number.isFinite(num) && num >= 40 && num <= 240) {
+                    onPatch({ bpm: num });
+                  }
+                }}
+                onBlur={() => setBpmDraft(String(activeBpm))}
                 className="mt-1 w-full bg-transparent font-mono text-base font-bold text-amber-400 focus:outline-none"
               />
             </div>

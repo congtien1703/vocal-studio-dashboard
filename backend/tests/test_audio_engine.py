@@ -56,3 +56,48 @@ def test_async_recorder_writes_valid_wav(tmp_path: Path):
     meta = rec.stop()
     assert meta.path.exists()
     assert meta.duration_sec > 0
+
+
+def test_stream_ring_buffer_handles_variable_frame_sizes():
+    from app.audio_engine import StereoRingBuffer
+
+    rb = StereoRingBuffer(capacity_frames=4096)
+    rb.write(np.ones((256, 2), dtype=np.float32) * 0.5)
+    rb.write(np.ones((256, 2), dtype=np.float32) * 0.5)
+    out = rb.read(128)
+    assert out.shape == (128, 2)
+    assert np.allclose(out, 0.5)
+    out2 = rb.read(384)
+    assert out2.shape == (384, 2)
+    assert np.allclose(out2, 0.5)
+
+
+def test_swap_pcm_preserves_playback_position_and_playing_state(tmp_path: Path):
+    import soundfile as sf
+
+    wav1 = tmp_path / "orig.wav"
+    wav2 = tmp_path / "beat.wav"
+    sf.write(wav1, np.zeros((48000 * 3, 2), dtype=np.float32), 48000)
+    sf.write(wav2, np.ones((48000 * 3, 2), dtype=np.float32) * 0.1, 48000)
+
+    engine = StudioAudioEngine(
+        PresetStore(tmp_path / "p.json"), tmp_path / "rec", dry_run=True
+    )
+    engine.load_pcm(wav1)
+    engine.seek(1.5)
+    engine.play()
+    engine.swap_pcm(wav2, preserve_position=True)
+    assert engine.get_telemetry().is_playing is True
+    assert abs(engine.get_clock_seconds() - 1.5) < 0.01
+
+
+def test_missing_input_device_emits_warning_and_clears_stale_name(tmp_path: Path):
+    engine = StudioAudioEngine(
+        PresetStore(tmp_path / "p.json"), tmp_path / "rec", dry_run=True
+    )
+    status = engine.start_streams(
+        RoutingParams(input_device="NonExistent USB Mic", monitor_device=None, stream_device=None)
+    )
+    assert status.warning is not None
+    assert status.input_device is None
+

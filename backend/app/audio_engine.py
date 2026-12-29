@@ -38,6 +38,50 @@ class AudioDevicesResponse(BaseModel):
     blackhole_detected: bool
 
 
+class StereoRingBuffer:
+    """Lock-free single-producer single-consumer stereo float32 ring buffer."""
+
+    def __init__(self, capacity_frames: int = 8192) -> None:
+        self._cap = capacity_frames
+        self._buf = np.zeros((capacity_frames, 2), dtype=np.float32)
+        self._w = 0
+        self._r = 0
+
+    def available_read(self) -> int:
+        return (self._w - self._r) % self._cap
+
+    def write(self, frames: np.ndarray) -> None:
+        n = frames.shape[0]
+        if n <= 0 or n >= self._cap:
+            return
+        # If producer outpaces consumer (clock drift), drop oldest to bound latency
+        avail = self.available_read()
+        if avail + n >= self._cap - 1:
+            self._r = (self._r + (avail + n - (self._cap // 2))) % self._cap
+        w = self._w
+        first = min(n, self._cap - w)
+        self._buf[w : w + first] = frames[:first]
+        rem = n - first
+        if rem > 0:
+            self._buf[0:rem] = frames[first:]
+        self._w = (w + n) % self._cap
+
+    def read(self, n: int) -> np.ndarray:
+        out = np.zeros((n, 2), dtype=np.float32)
+        avail = self.available_read()
+        take = min(n, avail)
+        if take <= 0:
+            return out
+        r = self._r
+        first = min(take, self._cap - r)
+        out[:first] = self._buf[r : r + first]
+        rem = take - first
+        if rem > 0:
+            out[first:take] = self._buf[0:rem]
+        self._r = (r + take) % self._cap
+        return out
+
+
 class StudioAudioEngine:
     def __init__(
         self,
@@ -57,6 +101,11 @@ class StudioAudioEngine:
         self._config: ModeConfig = self.presets.get_mode(self._active_mode)
         self._bpm: float = 120.0
         self._talk_mode: bool = False
+        self._track_key: str | None = None
+        self._track_scale: str | None = None
+        if self._config.auto_tune.plugin_path:
+            if not self.dsp.set_plugin(self._config.auto_tune.plugin_path):
+                self._config.auto_tune.plugin_path = None
         self.dsp.update_config(self._config, self._bpm, self._talk_mode)
 
         # Track playback state
@@ -67,7 +116,7 @@ class StudioAudioEngine:
         # Streams & routing
         self._duplex_stream: sd.Stream | None = None
         self._stream_out: sd.OutputStream | None = None
-        self._stream_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=16)
+        self._stream_ring = StereoRingBuffer(capacity_frames=8192)
         self._routing_status = RoutingStatus()
 
         # Telemetry
@@ -92,12 +141,21 @@ class StudioAudioEngine:
     def routing_status(self) -> RoutingStatus:
         return self._routing_status
 
+    def _apply_track_context_unlocked(self) -> None:
+        if self._track_key is not None and self._track_scale is not None:
+            self._config.auto_tune.key = self._track_key
+            self._config.auto_tune.scale = self._track_scale  # type: ignore[assignment]
+
     def set_mode(self, mode: ModeName) -> ModeConfig:
         with self._lock:
             self._active_mode = mode
             self._config = self.presets.get_mode(mode)
+            self._apply_track_context_unlocked()
             if mode == "podcast":
                 self._talk_mode = False
+            if self._config.auto_tune.plugin_path != self.dsp._external_plugin_path:
+                if not self.dsp.set_plugin(self._config.auto_tune.plugin_path):
+                    self._config.auto_tune.plugin_path = None
             self.dsp.update_config(self._config, self._bpm, self._talk_mode)
             return self._config
 
@@ -106,10 +164,12 @@ class StudioAudioEngine:
         with self._lock:
             if self._active_mode == mode:
                 self._config = cfg
+                self._apply_track_context_unlocked()
                 self.dsp.update_config(self._config, self._bpm, self._talk_mode)
-        return cfg
+        return self._config if self._active_mode == mode else cfg
 
     def update_params(self, patch: dict[str, Any]) -> ModeConfig:
+        patch = dict(patch)
         talk = patch.pop("talk_mode", None)
         bpm = patch.pop("bpm", None)
         with self._lock:
@@ -117,18 +177,24 @@ class StudioAudioEngine:
                 self._talk_mode = bool(talk)
             if bpm is not None:
                 self._bpm = max(40.0, min(240.0, float(bpm)))
+            at_patch = patch.get("auto_tune")
+            if isinstance(at_patch, dict):
+                if "key" in at_patch:
+                    self._track_key = str(at_patch["key"])
+                if "scale" in at_patch:
+                    self._track_scale = str(at_patch["scale"])
             if patch:
                 self._config = self.presets.update_mode(self._active_mode, patch)
             self.dsp.update_config(self._config, self._bpm, self._talk_mode)
             return self._config
 
     def set_track_musical_context(self, bpm: float, key: str, scale: str) -> None:
-        self.update_params(
-            {
-                "bpm": bpm,
-                "auto_tune": {"key": key, "scale": scale},
-            }
-        )
+        with self._lock:
+            self._bpm = max(40.0, min(240.0, float(bpm)))
+            self._track_key = key
+            self._track_scale = scale
+            self._apply_track_context_unlocked()
+            self.dsp.update_config(self._config, self._bpm, self._talk_mode)
 
     def list_devices(self) -> AudioDevicesResponse:
         if self.dry_run:
@@ -176,6 +242,14 @@ class StudioAudioEngine:
         warnings: list[str] = []
 
         if self.dry_run:
+            if routing.input_device:
+                warnings.append(
+                    f"Input device '{routing.input_device}' not found (dry-run mode)."
+                )
+            if routing.monitor_device:
+                warnings.append(
+                    f"Monitor device '{routing.monitor_device}' not found (dry-run mode)."
+                )
             if routing.stream_device:
                 warnings.append(
                     f"Stream device '{routing.stream_device}' not found (dry-run mode)."
@@ -183,9 +257,10 @@ class StudioAudioEngine:
             self._routing_status = RoutingStatus(
                 monitor_active=False,
                 stream_active=False,
-                input_device=routing.input_device,
-                monitor_device=routing.monitor_device,
+                input_device=None,
+                monitor_device=None,
                 stream_device=None,
+                blocksize=routing.blocksize,
                 warning=" ".join(warnings) if warnings else None,
             )
             return self._routing_status
@@ -194,6 +269,17 @@ class StudioAudioEngine:
         mon_idx = self._find_device_index(routing.monitor_device, is_input=False)
         str_idx = self._find_device_index(routing.stream_device, is_input=False)
 
+        resolved_in = routing.input_device if in_idx is not None else None
+        resolved_mon = routing.monitor_device if mon_idx is not None else None
+
+        if routing.input_device and in_idx is None:
+            warnings.append(
+                f"Không tìm thấy micro '{routing.input_device}', đang dùng micro mặc định."
+            )
+        if routing.monitor_device and mon_idx is None:
+            warnings.append(
+                f"Không tìm thấy tai nghe '{routing.monitor_device}', đang dùng loa mặc định."
+            )
         if routing.stream_device and str_idx is None:
             warnings.append(
                 f"Không tìm thấy thiết bị livestream '{routing.stream_device}'. Cài bằng: brew install blackhole-2ch"
@@ -220,7 +306,7 @@ class StudioAudioEngine:
 
         if str_idx is not None:
             try:
-                self._stream_queue = queue.Queue(maxsize=16)
+                self._stream_ring = StereoRingBuffer(capacity_frames=8192)
                 self._stream_out = sd.OutputStream(
                     samplerate=self.sample_rate,
                     blocksize=routing.blocksize,
@@ -239,9 +325,10 @@ class StudioAudioEngine:
         self._routing_status = RoutingStatus(
             monitor_active=monitor_active,
             stream_active=stream_active,
-            input_device=routing.input_device,
-            monitor_device=routing.monitor_device,
+            input_device=resolved_in,
+            monitor_device=resolved_mon,
             stream_device=routing.stream_device if stream_active else None,
+            blocksize=routing.blocksize,
             warning=" ".join(warnings) if warnings else None,
         )
         return self._routing_status
@@ -258,16 +345,25 @@ class StudioAudioEngine:
                 setattr(self, stream_attr, None)
 
     def load_pcm(self, wav_path: Path) -> float:
+        return self.swap_pcm(wav_path, preserve_position=False)
+
+    def swap_pcm(self, wav_path: Path, preserve_position: bool = True) -> float:
         audio, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
         if audio.shape[1] == 1:
             audio = np.repeat(audio, 2, axis=1)
         elif audio.shape[1] > 2:
             audio = audio[:, :2]
+        pcm = np.ascontiguousarray(audio, dtype=np.float32)
         with self._lock:
-            self._music_pcm = np.ascontiguousarray(audio, dtype=np.float32)
-            self._play_pos = 0
-            self._is_playing = False
-        return round(float(audio.shape[0]) / float(sr or self.sample_rate), 2)
+            if preserve_position:
+                clamped_pos = max(0, min(pcm.shape[0], self._play_pos))
+                self._music_pcm = pcm
+                self._play_pos = clamped_pos
+            else:
+                self._is_playing = False
+                self._play_pos = 0
+                self._music_pcm = pcm
+        return round(float(pcm.shape[0]) / float(sr or self.sample_rate), 2)
 
     def play(self) -> None:
         with self._lock:
@@ -364,10 +460,7 @@ class StudioAudioEngine:
 
         outdata[:] = mon_out
         if self._stream_out is not None:
-            try:
-                self._stream_queue.put_nowait(stream_out)
-            except queue.Full:
-                pass
+            self._stream_ring.write(stream_out)
 
         if self.recorder.is_recording:
             self.recorder.push_block(stream_out)
@@ -385,14 +478,7 @@ class StudioAudioEngine:
         _time_info: Any,
         _status: sd.CallbackFlags,
     ) -> None:
-        try:
-            block = self._stream_queue.get_nowait()
-            if block.shape[0] == frames:
-                outdata[:] = block
-            else:
-                outdata.fill(0.0)
-        except queue.Empty:
-            outdata.fill(0.0)
+        outdata[:] = self._stream_ring.read(frames)
 
     def get_telemetry(self) -> TelemetryFrame:
         return TelemetryFrame(
