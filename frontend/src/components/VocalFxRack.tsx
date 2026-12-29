@@ -243,9 +243,26 @@ export function VocalFxRack({
 
       {/* TONE & PODCAST MODULE */}
       <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-300">
-          <AudioWaveform className="h-4 w-4 text-amber-400" />
-          <span>Tone, Lọc ồn & Nén giọng (Podcast / Studio)</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-300">
+            <AudioWaveform className="h-4 w-4 text-amber-400" />
+            <span>Lọc tạp âm & Giọng nói</span>
+          </div>
+          <button
+            onClick={() =>
+              onPatch({
+                tone: { voice_only_filter: !(tone.voice_only_filter ?? true) },
+              })
+            }
+            title="Chỉ mở mic khi phát hiện giọng người (loại bỏ tiếng quạt, gõ phím, xe cộ, tạp âm)"
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+              tone.voice_only_filter ?? true
+                ? "bg-emerald-500 text-zinc-950"
+                : "bg-zinc-800 text-zinc-400"
+            }`}
+          >
+            {tone.voice_only_filter ?? true ? "Chỉ giọng nói: ON" : "Chỉ giọng nói: OFF"}
+          </button>
         </div>
 
         <div className="grid grid-cols-2 gap-3">

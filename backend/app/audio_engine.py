@@ -422,6 +422,23 @@ class StudioAudioEngine:
         mon_out = np.clip(mon_raw, -0.98, 0.98).astype(np.float32)
         return mon_out, stream_out
 
+    @staticmethod
+    def select_record_block(
+        vocal_stereo: np.ndarray,
+        music_stereo: np.ndarray,
+        mixer: MixerParams,
+    ) -> np.ndarray:
+        v_gain = 0.0 if mixer.vocal_muted else mixer.vocal_volume
+        master_gain = 0.0 if mixer.master_muted else mixer.master_volume
+        if mixer.record_source == "vocal_only":
+            return np.clip(vocal_stereo * v_gain * master_gain, -0.98, 0.98).astype(
+                np.float32
+            )
+        m_gain = 0.0 if mixer.music_muted else mixer.music_volume
+        return np.clip(
+            (vocal_stereo * v_gain + music_stereo * m_gain) * master_gain, -0.98, 0.98
+        ).astype(np.float32)
+
     def _read_music_block(self, frames: int) -> np.ndarray:
         pcm = self._music_pcm
         if pcm is None or not self._is_playing:
@@ -463,7 +480,10 @@ class StudioAudioEngine:
             self._stream_ring.write(stream_out)
 
         if self.recorder.is_recording:
-            self.recorder.push_block(stream_out)
+            rec_block = self.select_record_block(
+                vocal_stereo, music_stereo, self._config.mixer
+            )
+            self.recorder.push_block(rec_block)
 
         # Lightweight RMS telemetry
         self._vocal_vu = float(min(1.0, np.sqrt(np.mean(vocal_stereo * vocal_stereo) + 1e-12) * 3.0))

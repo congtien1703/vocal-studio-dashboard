@@ -9,6 +9,7 @@ DelayDivision = Literal["off", "1/4", "1/8", "1/8d"]
 ReverbStyle = Literal["room", "hall", "plate"]
 SoloChannel = Literal["none", "vocal", "music"]
 AudioSourceMode = Literal["original", "beat"]
+RecordSource = Literal["vocal_only", "master_mix"]
 
 
 class AutoTuneParams(BaseModel):
@@ -34,6 +35,7 @@ class ToneParams(BaseModel):
     highpass_hz: float = Field(default=100.0, ge=20.0, le=300.0)
     gate_threshold_db: float = Field(default=-38.0, ge=-70.0, le=-10.0)
     noise_reduction: float = Field(default=0.45, ge=0.0, le=1.0)
+    voice_only_filter: bool = True
     eq_low_db: float = Field(default=-1.0, ge=-12.0, le=12.0)
     eq_mid_db: float = Field(default=1.5, ge=-12.0, le=12.0)
     eq_high_db: float = Field(default=2.0, ge=-12.0, le=12.0)
@@ -50,6 +52,7 @@ class MixerParams(BaseModel):
     master_muted: bool = False
     solo_channel: SoloChannel = "none"
     mute_mic_in_monitor: bool = False
+    record_source: RecordSource = "vocal_only"
 
 
 class ModeConfig(BaseModel):

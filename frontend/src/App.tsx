@@ -113,6 +113,16 @@ export default function App() {
             },
           })
         }
+        onToggleRecordSource={() =>
+          sendPatch({
+            mixer: {
+              record_source:
+                (state.config.mixer.record_source ?? "vocal_only") === "vocal_only"
+                  ? "master_mix"
+                  : "vocal_only",
+            },
+          })
+        }
         onToggleRecord={handleToggleRecord}
         onOpenDevices={() => setDevicesOpen(true)}
         onOpenRecordings={() => setRecordingsOpen(true)}

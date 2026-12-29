@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from app.audio_engine import StudioAudioEngine
@@ -295,6 +296,17 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
             pass
         finally:
             send_task.cancel()
+
+    # Serve built React frontend directly for the Native macOS app (single-process mode)
+    frontend_dist = root.parent / "frontend" / "dist"
+    if frontend_dist.is_dir():
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        def serve_index():
+            return FileResponse(str(frontend_dist / "index.html"))
 
     return app
 

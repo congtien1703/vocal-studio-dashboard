@@ -4,6 +4,7 @@ export type DelayDivision = "off" | "1/4" | "1/8" | "1/8d";
 export type ReverbStyle = "room" | "hall" | "plate";
 export type SoloChannel = "none" | "vocal" | "music";
 export type AudioSourceMode = "original" | "beat";
+export type RecordSource = "vocal_only" | "master_mix";
 
 export interface AutoTuneParams {
   enabled: boolean;
@@ -28,6 +29,7 @@ export interface ToneParams {
   highpass_hz: number;
   gate_threshold_db: number;
   noise_reduction: number;
+  voice_only_filter: boolean;
   eq_low_db: number;
   eq_mid_db: number;
   eq_high_db: number;
@@ -44,6 +46,7 @@ export interface MixerParams {
   master_muted: boolean;
   solo_channel: SoloChannel;
   mute_mic_in_monitor: boolean;
+  record_source: RecordSource;
 }
 
 export interface ModeConfig {

@@ -103,4 +103,22 @@ def test_adaptive_denoiser_has_no_block_boundary_buzz():
     assert float(edge_diffs.max()) <= float(inner_diffs.max()) * 1.35
 
 
+def test_voice_isolator_rejects_loud_broadband_noise():
+    rng = np.random.default_rng(123)
+    chain = VocalDspChain(sample_rate=48000)
+    cfg = default_mode_config("podcast")
+    assert cfg.tone.voice_only_filter is True
+    chain.update_config(cfg, bpm=120.0, talk_mode=True)
+
+    # Loud non-voice broadband noise (-20 dBFS, far louder than amplitude gate -35 dB)
+    outs = []
+    for _ in range(40):
+        loud_noise = rng.normal(0.0, 0.08, 512).astype(np.float32)
+        out, _ = chain.process_block(loud_noise)
+        outs.append(out)
+    steady_rms = float(np.sqrt(np.mean(np.concatenate(outs[-10:]) ** 2)))
+    assert steady_rms < 0.01
+
+
+
 

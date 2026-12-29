@@ -6,5 +6,6 @@ backend/**/__pycache__/
 *.pyc
 frontend/node_modules/
 frontend/dist/
+Vocal Studio.app/
 .superpowers/
 .DS_Store

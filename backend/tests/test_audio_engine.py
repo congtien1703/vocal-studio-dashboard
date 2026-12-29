@@ -101,3 +101,19 @@ def test_missing_input_device_emits_warning_and_clears_stale_name(tmp_path: Path
     assert status.warning is not None
     assert status.input_device is None
 
+
+def test_record_block_defaults_to_vocal_only_excluding_music():
+    vocal = np.ones((256, 2), dtype=np.float32) * 0.3
+    music = np.ones((256, 2), dtype=np.float32) * 0.5
+    mixer = MixerParams(vocal_volume=1.0, music_volume=1.0, master_volume=1.0)
+    assert mixer.record_source == "vocal_only"
+    rec_block = StudioAudioEngine.select_record_block(vocal, music, mixer)
+    assert np.allclose(rec_block, vocal, atol=1e-3)
+
+    mixer_mix = MixerParams(
+        vocal_volume=1.0, music_volume=1.0, master_volume=1.0, record_source="master_mix"
+    )
+    rec_mix = StudioAudioEngine.select_record_block(vocal, music, mixer_mix)
+    assert np.allclose(rec_mix, vocal + music, atol=1e-3)
+
+

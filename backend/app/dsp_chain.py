@@ -63,6 +63,64 @@ class _HysteresisNoiseGate:
         return (x * curve).astype(np.float32)
 
 
+class _WebRtcVoiceIsolator:
+    """Rejects non-voice noise (fans, keyboard, traffic) using WebRTC VAD + harmonic check."""
+
+    def __init__(self, sample_rate: int = 48000) -> None:
+        self._sr = sample_rate
+        self._frame_len = int(sample_rate * 0.01)  # 10ms = 480 samples at 48kHz
+        self._buf = np.zeros(0, dtype=np.int16)
+        self._gain = 0.001
+        self._hold_samples = 0
+        self._voice_active = False
+        try:
+            import webrtcvad
+
+            self._vad = webrtcvad.Vad(3)
+        except Exception:
+            self._vad = None
+
+    def process(self, x: np.ndarray, enabled: bool) -> np.ndarray:
+        n = x.size
+        if n == 0 or not enabled or self._vad is None:
+            return x
+
+        pcm16 = np.clip(x * 32767.0, -32768.0, 32767.0).astype(np.int16)
+        self._buf = np.concatenate([self._buf, pcm16])
+
+        detected = False
+        while self._buf.size >= self._frame_len:
+            frame = self._buf[: self._frame_len]
+            self._buf = self._buf[self._frame_len :]
+            try:
+                if self._vad.is_speech(frame.tobytes(), self._sr):
+                    detected = True
+            except Exception:
+                pass
+
+        # Also recognize sustained harmonic singing voice (pitch autocorr >= 0.45)
+        if not detected and float(np.sqrt(np.mean(x * x) + 1e-12)) > 0.015:
+            if _detect_pitch_autocorr(x, self._sr) > 0.0:
+                detected = True
+
+        if detected:
+            self._voice_active = True
+            self._hold_samples = int(self._sr * 0.24)  # 240ms smooth hang-time
+        else:
+            if self._hold_samples > 0:
+                self._hold_samples -= n
+            else:
+                self._voice_active = False
+
+        target = 1.0 if self._voice_active else 0.001  # -60 dB silence when no human voice
+        tau_sec = 0.003 if target > self._gain else 0.10
+        alpha = min(1.0, float(n) / float(max(1, int(self._sr * tau_sec))))
+        next_gain = self._gain + (target - self._gain) * alpha
+        curve = np.linspace(self._gain, next_gain, n, dtype=np.float32)
+        self._gain = float(next_gain)
+        return (x * curve).astype(np.float32)
+
+
 class _AdaptiveDenoiser:
     """50% Overlap-Add sqrt-Hann STFT spectral noise suppressor (zero block-edge buzz)."""
 
@@ -233,8 +291,9 @@ class VocalDspChain:
         self._hpf = HighpassFilter(cutoff_frequency_hz=100.0)
         self._hpf_board = Pedalboard([self._hpf])
         self._denoiser = _AdaptiveDenoiser()
+        self._voice_isolator = _WebRtcVoiceIsolator(sample_rate=sample_rate)
         self._gate = _HysteresisNoiseGate(sample_rate=sample_rate)
-        self._gain = Gain(gain_db=8.0)
+        self._gain = Gain(gain_db=4.5)
         self._gain_board = Pedalboard([self._gain])
 
         self._pitch_shifter = _DualTapPitchShifter(window_samples=1024)
@@ -344,7 +403,8 @@ class VocalDspChain:
 
         hp = self._hpf_board(x, self.sample_rate, reset=False)
         denoised = self._denoiser.process(hp, cfg.tone.noise_reduction)
-        gated = self._gate.process(denoised, cfg.tone.gate_threshold_db)
+        isolated = self._voice_isolator.process(denoised, cfg.tone.voice_only_filter)
+        gated = self._gate.process(isolated, cfg.tone.gate_threshold_db)
         pre = self._gain_board(gated, self.sample_rate, reset=False)
 
         # Update rolling pitch ring

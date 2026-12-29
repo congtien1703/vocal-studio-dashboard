@@ -20,6 +20,7 @@ interface Props {
   onResetMode: () => void;
   onToggleTalk: () => void;
   onToggleMuteMicMonitor: () => void;
+  onToggleRecordSource: () => void;
   onToggleRecord: () => void;
   onOpenDevices: () => void;
   onOpenRecordings: () => void;
@@ -45,6 +46,7 @@ export function TopBar({
   onResetMode,
   onToggleTalk,
   onToggleMuteMicMonitor,
+  onToggleRecordSource,
   onToggleRecord,
   onOpenDevices,
   onOpenRecordings,
@@ -134,8 +136,22 @@ export function TopBar({
         </button>
 
         <button
+          onClick={onToggleRecordSource}
+          title="Chuyển nguồn thu âm: Chỉ thu giọng nói sạch (bỏ nhạc nền) hoặc Giọng + Nhạc"
+          className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ring-1 ${
+            (state.config.mixer.record_source ?? "vocal_only") === "vocal_only"
+              ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/40"
+              : "bg-zinc-800 text-zinc-300 ring-zinc-700 hover:bg-zinc-700"
+          }`}
+        >
+          {(state.config.mixer.record_source ?? "vocal_only") === "vocal_only"
+            ? "Chỉ thu giọng"
+            : "Giọng + Nhạc"}
+        </button>
+
+        <button
           onClick={onToggleRecord}
-          title="Phím tắt: R — Thu âm Master Mix"
+          title="Phím tắt: R — Thu âm"
           className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ring-1 ${
             telemetry.is_recording
               ? "bg-rose-600 text-white ring-rose-400 animate-pulse"
