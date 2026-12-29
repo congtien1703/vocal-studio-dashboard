@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import math
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.audio_engine import StudioAudioEngine
 from app.models import (
@@ -20,14 +20,14 @@ from app.models import (
     StudioState,
     TrackInfo,
 )
-from app.plugin_scanner import scan_macos_plugins
+from app.plugin_scanner import is_allowed_plugin_path, scan_macos_plugins
 from app.presets import MODE_METADATA, PresetStore
 from app.youtube_service import YouTubeService
 
 
 class SearchRequest(BaseModel):
     query: str
-    limit: int = 8
+    limit: int = Field(default=8, ge=1, le=25)
 
 
 class LoadTrackRequest(BaseModel):
@@ -82,16 +82,18 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
             engine.stop_streams()
 
     app = FastAPI(title="Vocal Studio Dashboard API", lifespan=lifespan)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+
+    def _safe_recording_path(filename: str) -> Path:
+        base = engine.recorder.recordings_dir.resolve()
+        candidate = base / Path(filename).name
+        if (
+            candidate.is_symlink()
+            or not candidate.is_file()
+            or candidate.resolve().parent != base
+            or candidate.suffix.lower() not in {".wav", ".mp3"}
+        ):
+            raise HTTPException(status_code=404, detail="Không tìm thấy file thu âm hợp lệ")
+        return candidate
 
     def _current_state() -> StudioState:
         return StudioState(
@@ -125,6 +127,8 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
 
     @app.post("/api/plugin")
     def select_plugin(req: PluginSelectRequest):
+        if req.plugin_path and not is_allowed_plugin_path(req.plugin_path):
+            raise HTTPException(status_code=400, detail="Plugin không nằm trong thư mục AU/VST3 hợp lệ")
         ok = engine.dsp.set_plugin(req.plugin_path)
         if not ok:
             raise HTTPException(status_code=400, detail="Không thể nạp plugin đã chọn")
@@ -138,6 +142,11 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
 
     def _apply_patch_safe(raw_patch: dict[str, Any]) -> None:
         patch = dict(raw_patch)
+        # Never allow arbitrary plugin_path injection via generic patch or WebSocket
+        if isinstance(patch.get("auto_tune"), dict) and "plugin_path" in patch["auto_tune"]:
+            at_clean = dict(patch["auto_tune"])
+            at_clean.pop("plugin_path", None)
+            patch["auto_tune"] = at_clean
         if "bpm" in patch:
             raw_bpm = patch["bpm"]
             if raw_bpm is None or isinstance(raw_bpm, bool):
@@ -261,20 +270,24 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
 
     @app.get("/api/recordings/{filename}")
     def download_recording(filename: str):
-        safe = Path(filename).name
-        target = engine.recorder.recordings_dir / safe
-        if not target.exists():
-            raise HTTPException(status_code=404, detail="Không tìm thấy file thu âm")
-        return FileResponse(str(target), filename=safe)
+        target = _safe_recording_path(filename)
+        return FileResponse(str(target), filename=target.name)
 
     @app.delete("/api/recordings/{filename}")
     def delete_recording(filename: str):
-        if not engine.recorder.delete_recording(filename):
+        target = _safe_recording_path(filename)
+        if not engine.recorder.delete_recording(target.name):
             raise HTTPException(status_code=404, detail="Không tìm thấy file thu âm")
-        return {"deleted": Path(filename).name}
+        return {"deleted": target.name}
 
     @app.websocket("/ws/studio")
     async def studio_ws(ws: WebSocket):
+        origin = ws.headers.get("origin")
+        if origin:
+            host = (urlparse(origin).hostname or "").lower()
+            if host not in {"127.0.0.1", "localhost"}:
+                await ws.close(code=1008)
+                return
         await ws.accept()
 
         async def _sender() -> None:
@@ -300,6 +313,8 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
             pass
         finally:
             send_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await send_task
 
     # Serve pure native HTML/CSS/JS UI directly from backend/static (zero React/Node required)
     static_dir = Path(__file__).resolve().parent.parent / "static"

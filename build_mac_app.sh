@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_BUNDLE="$ROOT_DIR/Vocal Studio.app"
 ICNS_SRC="$ROOT_DIR/resources/AppIcon.icns"
+ENTITLEMENTS="$ROOT_DIR/resources/entitlements.plist"
+VENV_PY="$ROOT_DIR/backend/.venv/bin/python"
 
-if [ ! -f "$ICNS_SRC" ] && [ -x "$ROOT_DIR/backend/.venv/bin/python" ]; then
-  echo "==> Generating macOS AppIcon.icns..."
-  "$ROOT_DIR/backend/.venv/bin/python" "$ROOT_DIR/scripts/generate_icon.py"
+if [ ! -x "$VENV_PY" ]; then
+  echo "ERROR: Missing $VENV_PY. Run ./setup.sh first."
+  exit 1
 fi
 
-echo "==> Creating portable native macOS app bundle: $APP_BUNDLE"
+if [ ! -f "$ICNS_SRC" ]; then
+  echo "==> Generating macOS AppIcon.icns..."
+  "$VENV_PY" "$ROOT_DIR/scripts/generate_icon.py"
+fi
+
+echo "==> Creating signed native macOS Mach-O app bundle: $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
@@ -30,9 +38,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
   <key>CFBundleIdentifier</key>
   <string>com.local.vocalstudio</string>
   <key>CFBundleVersion</key>
-  <string>2.0.0</string>
+  <string>2.1.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.0.0</string>
+  <string>2.1.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
@@ -51,32 +59,32 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
-cat > "$APP_BUNDLE/Contents/MacOS/VocalStudio" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+# Resolve Python C-API embed flags & libpython rpath for the host Mac (Intel or Apple Silicon)
+PY_CFG="$("$VENV_PY" -c 'import sys, sysconfig, pathlib
+p = pathlib.Path(sys.base_prefix) / "bin" / f"python{sys.version_info.major}.{sys.version_info.minor}-config"
+print(p if p.exists() else "")
+')"
+PY_LIBDIR="$("$VENV_PY" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
+ARCH="$(uname -m)"
 
-APP_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
-VENV_PY="$APP_DIR/backend/.venv/bin/python"
-LOG_FILE="$HOME/Library/Logs/VocalStudio.log"
-
-show_err() {
-  osascript -e "display alert \"Vocal Studio Console\" message \"$1\" as critical" 2>/dev/null || true
-}
-
-# Auto-setup if copied to a new Mac (Apple Silicon or Intel)
-if [ ! -x "$VENV_PY" ]; then
-  if ! "$APP_DIR/setup.sh" >>"$LOG_FILE" 2>&1; then
-    show_err "Không thể tự cài môi trường Python. Mở Terminal chạy: cd '$APP_DIR' && ./setup.sh (xem log tại ~/Library/Logs/VocalStudio.log)"
-    exit 1
-  fi
+if [ -n "$PY_CFG" ] && [ -x "$PY_CFG" ] && command -v clang >/dev/null 2>&1; then
+  CFLAGS="$("$PY_CFG" --includes)"
+  LDFLAGS="$("$PY_CFG" --ldflags --embed)"
+  echo "==> Compiling native $ARCH Mach-O launcher (embedding Python for TCC mic permission)..."
+  # shellcheck disable=SC2086
+  clang -O2 -arch "$ARCH" $CFLAGS "$ROOT_DIR/scripts/launcher.c" \
+    $LDFLAGS -Wl,-rpath,"$PY_LIBDIR" \
+    -o "$APP_BUNDLE/Contents/MacOS/VocalStudio"
+else
+  echo "ERROR: clang or python-config not found; cannot build signed Mach-O launcher."
+  exit 1
 fi
 
-cd "$APP_DIR/backend"
-exec "$VENV_PY" "$APP_DIR/backend/native_app.py" >>"$LOG_FILE" 2>&1
-EOF
-
 chmod +x "$APP_BUNDLE/Contents/MacOS/VocalStudio"
-# Refresh Finder icon cache for the .app bundle
+
+echo "==> Ad-hoc signing Vocal Studio.app with microphone entitlement..."
+codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
+codesign --verify --verbose=2 "$APP_BUNDLE"
+
 touch "$APP_BUNDLE"
-echo "==> Done! Portable across Intel & Apple Silicon Macs with custom AppIcon.icns."
+echo "==> Done! Vocal Studio.app is signed with com.apple.security.device.audio-input."

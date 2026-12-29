@@ -26,7 +26,7 @@ def scan_macos_plugins() -> list[PluginInfo]:
         if not root.exists():
             continue
         for entry in sorted(root.glob(pattern)):
-            resolved = str(entry)
+            resolved = str(entry.resolve())
             if resolved in seen:
                 continue
             seen.add(resolved)
@@ -34,10 +34,21 @@ def scan_macos_plugins() -> list[PluginInfo]:
     return found
 
 
+def is_allowed_plugin_path(path: str) -> bool:
+    try:
+        target = str(Path(path).resolve())
+    except OSError:
+        return False
+    allowed = {p.path for p in scan_macos_plugins()}
+    return target in allowed
+
+
 def load_audio_plugin(path: str) -> Any | None:
+    if not is_allowed_plugin_path(path):
+        return None
     try:
         from pedalboard import load_plugin
 
-        return load_plugin(path)
+        return load_plugin(str(Path(path).resolve()))
     except Exception:
         return None

@@ -11,13 +11,15 @@ def test_dsp_chain_processes_block_fast_and_finite():
     t = np.arange(256, dtype=np.float32) / 48000.0
     sig = 0.25 * np.sin(2 * np.pi * 274.0 * t).astype(np.float32)
 
+    # Warm up 1 block (C++ pedalboard buffer allocation), then measure steady-state speed
+    chain.process_block(sig)
     t0 = time.perf_counter()
     out, pitch = chain.process_block(sig)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     assert out.shape == (256, 2)
     assert np.all(np.isfinite(out))
-    assert elapsed_ms < 20.0
+    assert elapsed_ms < 5.0
 
 
 def test_talk_mode_bypasses_reverb_and_autotune_without_nans():

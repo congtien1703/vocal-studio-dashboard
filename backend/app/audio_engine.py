@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import queue
 import threading
 from pathlib import Path
 from typing import Any
@@ -54,10 +53,10 @@ class StereoRingBuffer:
         n = frames.shape[0]
         if n <= 0 or n >= self._cap:
             return
-        # If producer outpaces consumer (clock drift), drop oldest to bound latency
+        # True SPSC: producer NEVER mutates consumer's _r; drop incoming block if full
         avail = self.available_read()
         if avail + n >= self._cap - 1:
-            self._r = (self._r + (avail + n - (self._cap // 2))) % self._cap
+            return
         w = self._w
         first = min(n, self._cap - w)
         self._buf[w : w + first] = frames[:first]
@@ -97,6 +96,7 @@ class StudioAudioEngine:
         self.recorder = AsyncAudioRecorder(recordings_dir, sample_rate=sample_rate)
 
         self._lock = threading.Lock()
+        self._stream_lock = threading.Lock()
         self._active_mode: ModeName = "hat_live"
         self._config: ModeConfig = self.presets.get_mode(self._active_mode)
         self._bpm: float = 120.0
@@ -115,6 +115,7 @@ class StudioAudioEngine:
 
         # Streams & routing
         self._duplex_stream: sd.Stream | None = None
+        self._output_only_stream: sd.OutputStream | None = None
         self._stream_out: sd.OutputStream | None = None
         self._stream_ring = StereoRingBuffer(capacity_frames=8192)
         self._routing_status = RoutingStatus()
@@ -237,8 +238,24 @@ class StudioAudioEngine:
                 return d.index
         return None
 
+    @staticmethod
+    def _check_macos_mic_denied() -> bool:
+        try:
+            import AVFoundation  # type: ignore
+
+            status = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(
+                AVFoundation.AVMediaTypeAudio
+            )
+            return int(status) in (1, 2)  # Restricted or Denied
+        except Exception:
+            return False
+
     def start_streams(self, routing: RoutingParams) -> RoutingStatus:
-        self.stop_streams()
+        with self._stream_lock:
+            return self._start_streams_locked(routing)
+
+    def _start_streams_locked(self, routing: RoutingParams) -> RoutingStatus:
+        self._stop_streams_locked()
         warnings: list[str] = []
 
         if self.dry_run:
@@ -265,9 +282,27 @@ class StudioAudioEngine:
             )
             return self._routing_status
 
-        in_idx = self._find_device_index(routing.input_device, is_input=True)
-        mon_idx = self._find_device_index(routing.monitor_device, is_input=False)
-        str_idx = self._find_device_index(routing.stream_device, is_input=False)
+        if self._check_macos_mic_denied():
+            warnings.append(
+                "macOS đang chặn quyền Micro của Vocal Studio! Vào System Settings → Privacy & Security → Microphone để bật Vocal Studio."
+            )
+
+        devs = self.list_devices()
+
+        def _pick(name: str | None, pool: list[AudioDeviceInfo]) -> int | None:
+            if not name:
+                return None
+            for d in pool:
+                if d.name == name:
+                    return d.index
+            for d in pool:
+                if name.lower() in d.name.lower():
+                    return d.index
+            return None
+
+        in_idx = _pick(routing.input_device, devs.inputs)
+        mon_idx = _pick(routing.monitor_device, devs.outputs)
+        str_idx = _pick(routing.stream_device, devs.outputs)
 
         resolved_in = routing.input_device if in_idx is not None else None
         resolved_mon = routing.monitor_device if mon_idx is not None else None
@@ -301,8 +336,23 @@ class StudioAudioEngine:
             self._duplex_stream.start()
             monitor_active = True
         except Exception as exc:
-            warnings.append(f"Không thể mở luồng mic/monitor: {exc}")
+            warnings.append(f"Không thể mở micro ({exc}) — chuyển sang phát nhạc không mic.")
             self._duplex_stream = None
+            try:
+                self._output_only_stream = sd.OutputStream(
+                    samplerate=self.sample_rate,
+                    blocksize=routing.blocksize,
+                    device=mon_idx,
+                    channels=2,
+                    dtype="float32",
+                    latency="low",
+                    callback=self._output_only_callback,
+                )
+                self._output_only_stream.start()
+                monitor_active = True
+            except Exception as exc2:
+                warnings.append(f"Không thể mở loa/tai nghe: {exc2}")
+                self._output_only_stream = None
 
         if str_idx is not None:
             try:
@@ -334,7 +384,11 @@ class StudioAudioEngine:
         return self._routing_status
 
     def stop_streams(self) -> None:
-        for stream_attr in ("_duplex_stream", "_stream_out"):
+        with self._stream_lock:
+            self._stop_streams_locked()
+
+    def _stop_streams_locked(self) -> None:
+        for stream_attr in ("_duplex_stream", "_output_only_stream", "_stream_out"):
             st = getattr(self, stream_attr, None)
             if st is not None:
                 try:
@@ -490,6 +544,23 @@ class StudioAudioEngine:
         self._music_vu = float(min(1.0, np.sqrt(np.mean(music_stereo * music_stereo) + 1e-12) * 3.0))
         self._master_vu = float(min(1.0, np.sqrt(np.mean(stream_out * stream_out) + 1e-12) * 3.0))
         self._last_pitch = pitch
+
+    def _output_only_callback(
+        self,
+        outdata: np.ndarray,
+        frames: int,
+        _time_info: Any,
+        _status: sd.CallbackFlags,
+    ) -> None:
+        music_stereo = self._read_music_block(frames)
+        zeros = np.zeros((frames, 2), dtype=np.float32)
+        mon_out, stream_out = self.mix_buses(zeros, music_stereo, self._config.mixer)
+        outdata[:] = mon_out
+        if self._stream_out is not None:
+            self._stream_ring.write(stream_out)
+        self._vocal_vu = 0.0
+        self._music_vu = float(min(1.0, np.sqrt(np.mean(music_stereo * music_stereo) + 1e-12) * 3.0))
+        self._master_vu = float(min(1.0, np.sqrt(np.mean(stream_out * stream_out) + 1e-12) * 3.0))
 
     def _stream_out_callback(
         self,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import threading
 from typing import Any
 
 import numpy as np
@@ -16,6 +15,11 @@ from pedalboard import (
     Pedalboard,
     Reverb,
 )
+
+from app.models import ModeConfig, PitchTelemetry
+from app.music_theory import bpm_to_delay_ms, quantize_pitch_to_scale
+from app.plugin_scanner import load_audio_plugin
+from app.presets import default_mode_config
 
 
 class _HysteresisNoiseGate:
@@ -66,42 +70,56 @@ class _HysteresisNoiseGate:
 class _WebRtcVoiceIsolator:
     """Rejects non-voice noise (fans, keyboard, traffic) using WebRTC VAD + harmonic check."""
 
+    _VALID_VAD_RATES = frozenset({8000, 16000, 32000, 48000})
+
     def __init__(self, sample_rate: int = 48000) -> None:
         self._sr = sample_rate
         self._frame_len = int(sample_rate * 0.01)  # 10ms = 480 samples at 48kHz
-        self._buf = np.zeros(0, dtype=np.int16)
+        # Pre-allocated flat buffer avoids per-block np.concatenate allocations
+        self._buf = np.zeros(max(2048, self._frame_len * 4), dtype=np.int16)
+        self._buf_len = 0
         self._gain = 0.001
         self._hold_samples = 0
         self._voice_active = False
-        try:
-            import webrtcvad
+        self._vad = None
+        if sample_rate in self._VALID_VAD_RATES:
+            try:
+                import webrtcvad
 
-            self._vad = webrtcvad.Vad(3)
-        except Exception:
-            self._vad = None
+                self._vad = webrtcvad.Vad(3)
+            except Exception:
+                self._vad = None
 
-    def process(self, x: np.ndarray, enabled: bool) -> np.ndarray:
+    def process(self, x: np.ndarray, enabled: bool, has_harmonic_pitch: bool = False) -> np.ndarray:
         n = x.size
         if n == 0 or not enabled or self._vad is None:
             return x
 
         pcm16 = np.clip(x * 32767.0, -32768.0, 32767.0).astype(np.int16)
-        self._buf = np.concatenate([self._buf, pcm16])
+        if self._buf_len + n > self._buf.size:
+            self._buf_len = 0
+        if n <= self._buf.size:
+            self._buf[self._buf_len : self._buf_len + n] = pcm16
+            self._buf_len += n
 
         detected = False
-        while self._buf.size >= self._frame_len:
-            frame = self._buf[: self._frame_len]
-            self._buf = self._buf[self._frame_len :]
+        offset = 0
+        while self._buf_len - offset >= self._frame_len:
+            frame = self._buf[offset : offset + self._frame_len]
+            offset += self._frame_len
             try:
                 if self._vad.is_speech(frame.tobytes(), self._sr):
                     detected = True
             except Exception:
                 pass
+        if offset > 0:
+            rem = self._buf_len - offset
+            if rem > 0:
+                self._buf[:rem] = self._buf[offset : self._buf_len]
+            self._buf_len = rem
 
-        # Also recognize sustained harmonic singing voice (pitch autocorr >= 0.45)
-        if not detected and float(np.sqrt(np.mean(x * x) + 1e-12)) > 0.015:
-            if _detect_pitch_autocorr(x, self._sr) > 0.0:
-                detected = True
+        if not detected and has_harmonic_pitch:
+            detected = True
 
         if detected:
             self._voice_active = True
@@ -227,11 +245,6 @@ class _DualTapPitchShifter:
 
         self._write_idx = (self._write_idx + n) % self._buf_len
         return (s1 * w1 + s2 * w2).astype(np.float32)
-
-from app.models import ModeConfig, PitchTelemetry
-from app.music_theory import bpm_to_delay_ms, quantize_pitch_to_scale
-from app.plugin_scanner import load_audio_plugin
-from app.presets import default_mode_config
 
 
 def _detect_pitch_autocorr(buf: np.ndarray, sr: int) -> float:
@@ -403,16 +416,24 @@ class VocalDspChain:
 
         hp = self._hpf_board(x, self.sample_rate, reset=False)
         denoised = self._denoiser.process(hp, cfg.tone.noise_reduction)
-        isolated = self._voice_isolator.process(denoised, cfg.tone.voice_only_filter)
-        gated = self._gate.process(isolated, cfg.tone.gate_threshold_db)
-        pre = self._gain_board(gated, self.sample_rate, reset=False)
 
-        # Update rolling pitch ring
+        # Update rolling pitch ring once per block (reused by both Voice Isolator & Auto-Tune)
         if n >= self._pitch_ring.size:
-            self._pitch_ring[:] = pre[-self._pitch_ring.size :]
+            self._pitch_ring[:] = denoised[-self._pitch_ring.size :]
         else:
             self._pitch_ring[:-n] = self._pitch_ring[n:]
-            self._pitch_ring[-n:] = pre
+            self._pitch_ring[-n:] = denoised
+
+        at = cfg.auto_tune
+        at_active = at.enabled and not talk_mode
+        need_pitch = at_active or cfg.tone.voice_only_filter
+        f0 = _detect_pitch_autocorr(self._pitch_ring, self.sample_rate) if need_pitch else 0.0
+
+        isolated = self._voice_isolator.process(
+            denoised, cfg.tone.voice_only_filter, has_harmonic_pitch=(f0 > 0.0)
+        )
+        gated = self._gate.process(isolated, cfg.tone.gate_threshold_db)
+        pre = self._gain_board(gated, self.sample_rate, reset=False)
 
         # Smooth per-sample envelope for click-free Talk <-> Sing transitions (~25ms)
         target_env = 0.0 if talk_mode else 1.0
@@ -421,8 +442,6 @@ class VocalDspChain:
         env_curve = np.linspace(self._fx_env, next_env, n, dtype=np.float32)
         self._fx_env = float(next_env)
 
-        at = cfg.auto_tune
-        at_active = at.enabled and not talk_mode
         plugin = self._external_plugin
 
         if not at_active:
@@ -430,7 +449,6 @@ class VocalDspChain:
             pitched = pre
             pitch_tel = PitchTelemetry(bypassed=True)
         else:
-            f0 = _detect_pitch_autocorr(self._pitch_ring, self.sample_rate)
             if f0 > 0.0:
                 q = quantize_pitch_to_scale(f0, at.key, at.scale)
                 alpha = 0.08 + 0.72 * at.retune_speed
@@ -471,11 +489,17 @@ class VocalDspChain:
         dry_stereo = np.stack([toned, toned], axis=0)
 
         if talk_mode:
-            # Never feed dry talking speech into delay/reverb tail buffers
-            if not self._was_talk_mode:
-                self._space_board.reset()
-                self._was_talk_mode = True
-            spaced = dry_stereo
+            if self._fx_env > 0.002 and not self._was_talk_mode:
+                # Smooth fade-out of existing reverb/delay tail without feeding new speech
+                wet_spaced = self._space_board(
+                    np.zeros_like(dry_stereo), self.sample_rate, reset=False
+                )
+                spaced = dry_stereo * (1.0 - env_curve) + wet_spaced * env_curve
+            else:
+                if not self._was_talk_mode:
+                    self._space_board.reset()
+                    self._was_talk_mode = True
+                spaced = dry_stereo
         else:
             if self._was_talk_mode:
                 self._space_board.reset()

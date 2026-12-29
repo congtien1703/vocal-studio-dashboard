@@ -12,12 +12,22 @@ let telemetry = {
 };
 let ws = null;
 let ytPlayer = null;
+let ytReady = false;
 let lastVideoId = null;
 let lastIsPlaying = null;
 let lastResyncMs = 0;
 let sepPollTimer = null;
 
 const $ = (id) => document.getElementById(id);
+
+function isSafeHttpUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
 
 function fmtSec(sec) {
   const m = Math.floor((sec || 0) / 60);
@@ -77,9 +87,16 @@ async function loadPlugins() {
 
 function renderModeBar() {
   const bar = $("mode-bar");
-  bar.innerHTML = "";
+  if (bar.childElementCount === modesMeta.length + 1) {
+    bar.querySelectorAll(".mode-btn[data-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mode === studioState?.active_mode);
+    });
+    return;
+  }
+  bar.textContent = "";
   for (const m of modesMeta) {
     const btn = document.createElement("button");
+    btn.dataset.mode = m.id;
     btn.className = `mode-btn ${studioState?.active_mode === m.id ? "active" : ""}`;
     btn.textContent = m.label;
     btn.title = m.desc;
@@ -240,18 +257,43 @@ function renderSourceBox(track) {
 function mountYouTubePlayer(videoId) {
   const init = () => {
     if (!window.YT || !window.YT.Player) return;
-    if (ytPlayer) {
+    if (ytPlayer && ytReady) {
       ytPlayer.cueVideoById(videoId);
       ytPlayer.mute();
+      lastIsPlaying = null;
       lastResyncMs = performance.now();
       return;
     }
+    ytReady = false;
     ytPlayer = new window.YT.Player("yt-player", {
       videoId,
       width: "100%",
       height: "100%",
-      playerVars: { autoplay: 0, controls: 0, modestbranding: 1, rel: 0, mute: 1 },
-      events: { onReady: (e) => e.target.mute() },
+      playerVars: {
+        autoplay: 0,
+        controls: 0,
+        modestbranding: 1,
+        rel: 0,
+        mute: 1,
+        playsinline: 1,
+        origin: location.origin,
+      },
+      events: {
+        onReady: (e) => {
+          ytReady = true;
+          lastIsPlaying = null;
+          e.target.mute();
+        },
+        onError: (e) => {
+          const code = e?.data;
+          const errEl = $("yt-error");
+          errEl.textContent =
+            code === 101 || code === 150
+              ? "Video này bị chủ kênh chặn nhúng khung hình (nhạc nền vẫn phát bình thường)."
+              : `Lỗi khung video YouTube (mã ${code}). Nhạc nền vẫn phát bình thường.`;
+          errEl.classList.remove("hidden");
+        },
+      },
     });
   };
   if (window.YT && window.YT.Player) {
@@ -301,14 +343,14 @@ function renderTelemetry() {
     recBtn.className = "btn";
   }
 
-  // Sync YouTube IFrame cleanly
-  if (ytPlayer && studioState?.track) {
+  // Sync YouTube IFrame cleanly only after player is ready
+  if (ytPlayer && ytReady && typeof ytPlayer.playVideo === "function" && studioState?.track) {
     try {
       if (lastIsPlaying !== telemetry.is_playing) {
-        lastIsPlaying = telemetry.is_playing;
         ytPlayer.mute();
         if (telemetry.is_playing) ytPlayer.playVideo();
         else ytPlayer.pauseVideo();
+        lastIsPlaying = telemetry.is_playing;
       }
       if (telemetry.is_playing && ytPlayer.getPlayerState && ytPlayer.getPlayerState() === 1) {
         const now = performance.now();
@@ -432,32 +474,60 @@ async function openDevicesModal() {
 
 async function openRecordingsDrawer() {
   $("drawer-files").classList.remove("hidden");
-  const { recordings } = await fetch("/api/recordings").then((r) => r.json());
   const list = $("recordings-list");
-  if (!recordings || recordings.length === 0) {
-    list.innerHTML = `<p style="color:#71717a;text-align:center;padding:30px 0;">Chưa có bản thu âm nào. Nhấn Thu âm (R) để bắt đầu.</p>`;
+  const res = await fetch("/api/recordings");
+  if (!res.ok) {
+    list.textContent = "Không thể tải danh sách file thu.";
     return;
   }
-  list.innerHTML = "";
+  const { recordings } = await res.json();
+  list.textContent = "";
+  if (!recordings || recordings.length === 0) {
+    const empty = document.createElement("p");
+    empty.style.cssText = "color:#71717a;text-align:center;padding:30px 0;";
+    empty.textContent = "Chưa có bản thu âm nào. Nhấn Thu âm (R) để bắt đầu.";
+    list.appendChild(empty);
+    return;
+  }
   for (const r of recordings) {
     const div = document.createElement("div");
     div.className = "rec-item";
-    div.innerHTML = `
-      <div class="rec-top">
-        <div>
-          <div style="font-weight:700;font-size:12px;">${r.filename}</div>
-          <div style="font-size:11px;color:#a1a1aa;">${r.duration_sec}s · ${(r.size_bytes / 1024 / 1024).toFixed(2)} MB</div>
-        </div>
-        <div class="row-inline">
-          <a class="btn sm" href="/api/recordings/${encodeURIComponent(r.filename)}" download="${r.filename}">Tải</a>
-          <button class="btn sm del-rec">Xóa</button>
-        </div>
-      </div>
-      <audio controls src="/api/recordings/${encodeURIComponent(r.filename)}"></audio>`;
-    div.querySelector(".del-rec").onclick = async () => {
-      await fetch(`/api/recordings/${encodeURIComponent(r.filename)}`, { method: "DELETE" });
-      openRecordingsDrawer();
+
+    const top = document.createElement("div");
+    top.className = "rec-top";
+
+    const meta = document.createElement("div");
+    const fname = document.createElement("div");
+    fname.style.cssText = "font-weight:700;font-size:12px;";
+    fname.textContent = r.filename;
+    const sub = document.createElement("div");
+    sub.style.cssText = "font-size:11px;color:#a1a1aa;";
+    sub.textContent = `${r.duration_sec}s · ${(r.size_bytes / 1024 / 1024).toFixed(2)} MB`;
+    meta.append(fname, sub);
+
+    const btns = document.createElement("div");
+    btns.className = "row-inline";
+    const fileUrl = `/api/recordings/${encodeURIComponent(r.filename)}`;
+    const dl = document.createElement("a");
+    dl.className = "btn sm";
+    dl.href = fileUrl;
+    dl.setAttribute("download", r.filename);
+    dl.textContent = "Tải";
+    const del = document.createElement("button");
+    del.className = "btn sm";
+    del.textContent = "Xóa";
+    del.onclick = async () => {
+      const dr = await fetch(fileUrl, { method: "DELETE" });
+      if (dr.ok) openRecordingsDrawer();
     };
+    btns.append(dl, del);
+    top.append(meta, btns);
+
+    const audio = document.createElement("audio");
+    audio.controls = true;
+    audio.src = fileUrl;
+
+    div.append(top, audio);
     list.appendChild(div);
   }
 }
@@ -489,11 +559,25 @@ function wireUI() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Không tìm được bài hát");
       const box = $("yt-results");
-      box.innerHTML = "";
+      box.textContent = "";
       for (const item of data.results || []) {
         const b = document.createElement("button");
         b.className = "res-item";
-        b.innerHTML = `<img src="${item.thumbnail}" alt="" /><div><div class="res-title">${item.title}</div><div class="res-sub">${item.channel} · ${fmtSec(item.duration_sec)}</div></div>`;
+        if (isSafeHttpUrl(item.thumbnail)) {
+          const img = document.createElement("img");
+          img.src = item.thumbnail;
+          img.alt = "";
+          b.appendChild(img);
+        }
+        const info = document.createElement("div");
+        const titleEl = document.createElement("div");
+        titleEl.className = "res-title";
+        titleEl.textContent = item.title || "Untitled";
+        const subEl = document.createElement("div");
+        subEl.className = "res-sub";
+        subEl.textContent = `${item.channel || ""} · ${fmtSec(item.duration_sec)}`;
+        info.append(titleEl, subEl);
+        b.appendChild(info);
         b.onclick = () => loadTrack(item.url);
         box.appendChild(b);
       }
@@ -589,7 +673,10 @@ function wireUI() {
 
   // Mixer faders & buttons
   const bindSlider = (id, cb) => {
-    $(id).oninput = (e) => cb(Number(e.target.value));
+    $(id).oninput = (e) => {
+      if (!studioState) return;
+      cb(Number(e.target.value));
+    };
   };
   bindSlider("fader-vocal", (v) => { studioState.config.mixer.vocal_volume = v; $("val-vocal").textContent = `${Math.round(v * 100)}%`; sendPatch({ mixer: { vocal_volume: v } }); });
   bindSlider("fader-music", (v) => { studioState.config.mixer.music_volume = v; $("val-music").textContent = `${Math.round(v * 100)}%`; sendPatch({ mixer: { music_volume: v } }); });
@@ -624,12 +711,18 @@ function wireUI() {
     renderState();
   };
   $("plugin-select").onchange = async (e) => {
+    if (!studioState) return;
     const r = await fetch("/api/plugin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ plugin_path: e.target.value || null }),
     });
-    if (r.ok) { studioState = await r.json(); renderState(); }
+    if (r.ok) {
+      studioState = await r.json();
+      renderState();
+    } else {
+      renderState();
+    }
   };
   bindSlider("sl-retune", (v) => { studioState.config.auto_tune.retune_speed = v; $("val-retune").textContent = `${Math.round(v * 100)}%`; sendPatch({ auto_tune: { retune_speed: v } }); });
   bindSlider("sl-humanize", (v) => { studioState.config.auto_tune.humanize = v; $("val-humanize").textContent = `${Math.round(v * 100)}%`; sendPatch({ auto_tune: { humanize: v } }); });
