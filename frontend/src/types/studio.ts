@@ -27,6 +27,7 @@ export interface ToneParams {
   input_gain_db: number;
   highpass_hz: number;
   gate_threshold_db: number;
+  noise_reduction: number;
   eq_low_db: number;
   eq_mid_db: number;
   eq_high_db: number;

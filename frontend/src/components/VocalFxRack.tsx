@@ -250,16 +250,37 @@ export function VocalFxRack({
 
         <div className="grid grid-cols-2 gap-3">
           <KnobSlider
-            label="Lọc ồn (Gate)"
+            label="Độ nhạy Mic (Gain)"
+            valueText={`${tone.input_gain_db > 0 ? "+" : ""}${tone.input_gain_db.toFixed(1)} dB`}
+            min={-12}
+            max={24}
+            step={0.5}
+            value={tone.input_gain_db}
+            onChange={(v) => onPatch({ tone: { input_gain_db: v } })}
+          />
+          <KnobSlider
+            label="Khử nhiễu nền (AI)"
+            valueText={`${Math.round((tone.noise_reduction ?? 0.65) * 100)}%`}
+            min={0}
+            max={1}
+            step={0.01}
+            value={tone.noise_reduction ?? 0.65}
+            onChange={(v) => onPatch({ tone: { noise_reduction: v } })}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <KnobSlider
+            label="Cắt ồn phòng (Gate)"
             valueText={`${Math.round(tone.gate_threshold_db)} dB`}
-            min={-80}
+            min={-70}
             max={-10}
             step={1}
             value={tone.gate_threshold_db}
             onChange={(v) => onPatch({ tone: { gate_threshold_db: v } })}
           />
           <KnobSlider
-            label="Nén giọng (Comp)"
+            label="Nén & Đẩy giọng"
             valueText={`${Math.round(tone.compressor_amount * 100)}%`}
             min={0}
             max={1}

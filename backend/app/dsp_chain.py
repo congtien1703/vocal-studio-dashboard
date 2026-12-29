@@ -10,12 +10,97 @@ from pedalboard import (
     Gain,
     HighShelfFilter,
     HighpassFilter,
+    Limiter,
     LowShelfFilter,
-    NoiseGate,
     PeakFilter,
     Pedalboard,
     Reverb,
 )
+
+
+class _HysteresisNoiseGate:
+    """Broadcast-grade smooth noise gate with hysteresis and -55 dB closed floor."""
+
+    def __init__(self, sample_rate: int = 48000) -> None:
+        self._sr = sample_rate
+        self._env = 0.0
+        self._gain = 0.0
+        self._is_open = False
+        self._hold_samples = 0
+
+    def process(self, x: np.ndarray, threshold_db: float) -> np.ndarray:
+        n = x.size
+        if n == 0:
+            return x
+        open_thresh = float(10.0 ** (threshold_db / 20.0))
+        close_thresh = float(10.0 ** ((threshold_db - 4.0) / 20.0))
+        floor_gain = 0.0018  # -55 dB clean silence floor
+
+        rms = float(np.sqrt(np.mean(x * x) + 1e-12))
+        peak = float(np.max(np.abs(x)))
+        level = max(rms, peak * 0.5)
+
+        if self._is_open:
+            if level < close_thresh:
+                if self._hold_samples > 0:
+                    self._hold_samples -= n
+                else:
+                    self._is_open = False
+            else:
+                self._hold_samples = int(self._sr * 0.14)  # 140ms hold
+        else:
+            if level >= open_thresh:
+                self._is_open = True
+                self._hold_samples = int(self._sr * 0.14)
+
+        target_gain = 1.0 if self._is_open else floor_gain
+        # 3ms fast attack, 110ms smooth release
+        tau_sec = 0.003 if target_gain > self._gain else 0.11
+        alpha = min(1.0, float(n) / float(max(1, int(self._sr * tau_sec))))
+        next_gain = self._gain + (target_gain - self._gain) * alpha
+        curve = np.linspace(self._gain, next_gain, n, dtype=np.float32)
+        self._gain = float(next_gain)
+        return (x * curve).astype(np.float32)
+
+
+class _AdaptiveDenoiser:
+    """Fast real-time spectral noise suppressor (Wiener gain with adaptive floor)."""
+
+    def __init__(self, block_size: int = 256) -> None:
+        self._nfft = max(256, block_size)
+        self._noise_psd: np.ndarray | None = None
+        self._prev_gain: np.ndarray | None = None
+
+    def process(self, x: np.ndarray, strength: float) -> np.ndarray:
+        n = x.size
+        if n == 0 or strength <= 0.01:
+            return x
+        nfft = 1 << (n - 1).bit_length()
+        spec = np.fft.rfft(x, n=nfft)
+        mag2 = (spec.real * spec.real + spec.imag * spec.imag) + 1e-12
+
+        if self._noise_psd is None or self._noise_psd.size != mag2.size:
+            self._noise_psd = mag2.copy()
+            self._prev_gain = np.ones_like(mag2, dtype=np.float32)
+
+        # Track stationary background noise floor: fast downward, very slow upward
+        is_lower = mag2 < self._noise_psd
+        self._noise_psd = np.where(
+            is_lower,
+            0.85 * self._noise_psd + 0.15 * mag2,
+            0.992 * self._noise_psd + 0.008 * mag2,
+        )
+
+        # Oversubtraction factor controlled by strength (0..1)
+        alpha = 1.0 + 3.2 * float(strength)
+        floor_gain = max(0.03, 1.0 - 0.96 * float(strength))
+        snr_post = mag2 / (self._noise_psd + 1e-12)
+        gain = np.maximum(floor_gain, 1.0 - alpha / np.maximum(snr_post, 1.0))
+        gain = (0.65 * self._prev_gain + 0.35 * gain).astype(np.float32)
+        self._prev_gain = gain
+
+        cleaned = np.fft.irfft(spec * gain, n=nfft)[:n]
+        return cleaned.astype(np.float32)
 
 
 class _DualTapPitchShifter:
@@ -124,22 +209,34 @@ class VocalDspChain:
         self._smoothed_shift: float = 0.0
 
         # Persistent pedalboard instances updated in-place (zero allocation per block)
-        self._gain = Gain(gain_db=0.0)
-        self._hpf = HighpassFilter(cutoff_frequency_hz=85.0)
-        self._gate = NoiseGate(threshold_db=-45.0, ratio=4.0, attack_ms=4.0, release_ms=90.0)
-        self._pre_board = Pedalboard([self._gain, self._hpf, self._gate])
+        self._hpf = HighpassFilter(cutoff_frequency_hz=100.0)
+        self._hpf_board = Pedalboard([self._hpf])
+        self._denoiser = _AdaptiveDenoiser()
+        self._gate = _HysteresisNoiseGate(sample_rate=sample_rate)
+        self._gain = Gain(gain_db=8.0)
+        self._gain_board = Pedalboard([self._gain])
 
         self._pitch_shifter = _DualTapPitchShifter(window_samples=1024)
         self._external_plugin: Any | None = None
         self._external_plugin_path: str | None = None
 
         self._eq_low = LowShelfFilter(cutoff_frequency_hz=140.0, gain_db=0.0)
-        self._eq_mid = PeakFilter(cutoff_frequency_hz=2600.0, gain_db=1.0, q=1.1)
+        self._eq_mid = PeakFilter(cutoff_frequency_hz=2600.0, gain_db=1.5, q=1.1)
         self._eq_high = HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.0)
         self._deesser = PeakFilter(cutoff_frequency_hz=6800.0, gain_db=-1.5, q=2.5)
-        self._comp = Compressor(threshold_db=-18.0, ratio=3.0, attack_ms=8.0, release_ms=80.0)
+        self._comp = Compressor(threshold_db=-18.0, ratio=3.5, attack_ms=6.0, release_ms=75.0)
+        self._makeup_gain = Gain(gain_db=4.5)
+        self._limiter = Limiter(threshold_db=-1.5, release_ms=60.0)
         self._tone_board = Pedalboard(
-            [self._eq_low, self._eq_mid, self._eq_high, self._deesser, self._comp]
+            [
+                self._eq_low,
+                self._eq_mid,
+                self._eq_high,
+                self._deesser,
+                self._comp,
+                self._makeup_gain,
+                self._limiter,
+            ]
         )
 
         self._delay = Delay(delay_seconds=0.375, feedback=0.25, mix=0.14)
@@ -178,15 +275,15 @@ class VocalDspChain:
 
         self._gain.gain_db = t.input_gain_db
         self._hpf.cutoff_frequency_hz = t.highpass_hz
-        self._gate.threshold_db = t.gate_threshold_db
 
         self._eq_low.gain_db = t.eq_low_db
         self._eq_mid.gain_db = t.eq_mid_db
         self._eq_high.gain_db = t.eq_high_db
         self._deesser.gain_db = -6.0 * t.deesser_amount
 
-        self._comp.threshold_db = -10.0 - 18.0 * t.compressor_amount
-        self._comp.ratio = 1.5 + 4.5 * t.compressor_amount
+        self._comp.threshold_db = -12.0 - 16.0 * t.compressor_amount
+        self._comp.ratio = 1.8 + 4.5 * t.compressor_amount
+        self._makeup_gain.gain_db = 2.0 + 6.5 * t.compressor_amount
 
         delay_ms = bpm_to_delay_ms(bpm, s.delay_division)
         if talk_mode or delay_ms <= 0.0 or s.delay_wet <= 0.0:
@@ -224,7 +321,10 @@ class VocalDspChain:
             self._apply_params(cfg, bpm, talk_mode)
             self._applied_version = ver
 
-        pre = self._pre_board(x, self.sample_rate, reset=False)
+        hp = self._hpf_board(x, self.sample_rate, reset=False)
+        denoised = self._denoiser.process(hp, cfg.tone.noise_reduction)
+        gated = self._gate.process(denoised, cfg.tone.gate_threshold_db)
+        pre = self._gain_board(gated, self.sample_rate, reset=False)
 
         # Update rolling pitch ring
         if n >= self._pitch_ring.size:
