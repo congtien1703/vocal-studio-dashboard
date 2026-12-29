@@ -1,0 +1,294 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from app.audio_engine import StudioAudioEngine
+from app.models import (
+    AudioSourceMode,
+    ModeName,
+    RoutingParams,
+    StudioState,
+    TrackInfo,
+)
+from app.plugin_scanner import scan_macos_plugins
+from app.presets import PresetStore
+from app.youtube_service import YouTubeService
+
+
+class SearchRequest(BaseModel):
+    query: str
+    limit: int = 8
+
+
+class LoadTrackRequest(BaseModel):
+    url_or_id: str
+
+
+class SourceModeRequest(BaseModel):
+    source_mode: AudioSourceMode
+
+
+class SeekRequest(BaseModel):
+    seconds: float
+
+
+class PluginSelectRequest(BaseModel):
+    plugin_path: str | None = None
+
+
+class RecordStartRequest(BaseModel):
+    export_mp3: bool = False
+
+
+def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
+    root = data_dir or Path(__file__).resolve().parent.parent
+    presets = PresetStore(root / "data" / "presets.json")
+    youtube = YouTubeService(root / "cache")
+    engine = StudioAudioEngine(
+        presets=presets,
+        recordings_dir=root / "recordings",
+        dry_run=dry_run,
+    )
+
+    state_holder: dict[str, Any] = {"track": None, "bpm_override": None}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if not dry_run:
+            devs = engine.list_devices()
+            akg = next((d.name for d in devs.inputs if "akg" in d.name.lower()), None)
+            bh = next((d.name for d in devs.outputs if "blackhole" in d.name.lower()), None)
+            engine.start_streams(
+                RoutingParams(input_device=akg, monitor_device=None, stream_device=bh)
+            )
+        try:
+            yield
+        finally:
+            if engine.recorder.is_recording:
+                try:
+                    engine.recorder.stop()
+                except Exception:
+                    pass
+            engine.stop_streams()
+
+    app = FastAPI(title="Vocal Studio Dashboard API", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def _current_state() -> StudioState:
+        return StudioState(
+            active_mode=engine.active_mode,
+            config=engine.config,
+            talk_mode=engine.talk_mode,
+            routing=engine.routing_status,
+            track=state_holder["track"],
+            bpm_override=state_holder["bpm_override"],
+        )
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/api/state", response_model=StudioState)
+    def get_state() -> StudioState:
+        return _current_state()
+
+    @app.get("/api/devices")
+    def get_devices():
+        return engine.list_devices()
+
+    @app.get("/api/plugins")
+    def get_plugins():
+        return {"plugins": scan_macos_plugins()}
+
+    @app.post("/api/plugin")
+    def select_plugin(req: PluginSelectRequest):
+        ok = engine.dsp.set_plugin(req.plugin_path)
+        if not ok:
+            raise HTTPException(status_code=400, detail="Không thể nạp plugin đã chọn")
+        engine.update_params({"auto_tune": {"plugin_path": req.plugin_path}})
+        return _current_state()
+
+    @app.post("/api/routing")
+    def set_routing(req: RoutingParams):
+        status = engine.start_streams(req)
+        return status
+
+    @app.post("/api/mode/{mode}", response_model=StudioState)
+    def switch_mode(mode: ModeName) -> StudioState:
+        engine.set_mode(mode)
+        track: TrackInfo | None = state_holder["track"]
+        if track is not None:
+            bpm = state_holder["bpm_override"] or track.bpm
+            engine.set_track_musical_context(bpm, track.key, track.scale)
+        return _current_state()
+
+    @app.post("/api/mode/{mode}/reset", response_model=StudioState)
+    def reset_mode(mode: ModeName) -> StudioState:
+        engine.reset_mode(mode)
+        return _current_state()
+
+    @app.post("/api/params", response_model=StudioState)
+    def patch_params(patch: dict[str, Any]) -> StudioState:
+        if "bpm" in patch:
+            state_holder["bpm_override"] = float(patch["bpm"])
+        engine.update_params(patch)
+        return _current_state()
+
+    @app.post("/api/youtube/search")
+    async def yt_search(req: SearchRequest):
+        if not req.query.strip():
+            raise HTTPException(status_code=400, detail="Vui lòng nhập từ khóa tìm kiếm")
+        try:
+            results = await asyncio.to_thread(youtube.search, req.query, req.limit)
+            return {"results": results}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/api/youtube/load")
+    async def yt_load(req: LoadTrackRequest):
+        try:
+            track = await asyncio.to_thread(youtube.load_track, req.url_or_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        wav_path = youtube.get_audio_path(track.video_id, "original")
+        await asyncio.to_thread(engine.load_pcm, wav_path)
+        state_holder["track"] = track
+        state_holder["bpm_override"] = None
+        engine.set_track_musical_context(track.bpm, track.key, track.scale)
+        return _current_state()
+
+    @app.post("/api/youtube/separate")
+    def yt_separate():
+        track: TrackInfo | None = state_holder["track"]
+        if track is None:
+            raise HTTPException(status_code=400, detail="Chưa chọn bài nhạc YouTube")
+        return youtube.start_vocal_separation(track.video_id)
+
+    @app.get("/api/youtube/separate/status")
+    def yt_separate_status():
+        track: TrackInfo | None = state_holder["track"]
+        if track is None:
+            raise HTTPException(status_code=400, detail="Chưa chọn bài nhạc YouTube")
+        status = youtube.get_separation_status(track.video_id)
+        if status.status == "ready":
+            track.beat_ready = True
+        return status
+
+    @app.post("/api/youtube/source")
+    async def yt_switch_source(req: SourceModeRequest):
+        track: TrackInfo | None = state_holder["track"]
+        if track is None:
+            raise HTTPException(status_code=400, detail="Chưa chọn bài nhạc YouTube")
+        target_path = youtube.get_audio_path(track.video_id, req.source_mode)
+        if req.source_mode == "beat" and target_path.name != "beat.wav":
+            raise HTTPException(
+                status_code=400, detail="Beat tách giọng chưa sẵn sàng"
+            )
+        was_playing = engine.get_telemetry().is_playing
+        cur_sec = engine.get_clock_seconds()
+        await asyncio.to_thread(engine.load_pcm, target_path)
+        engine.seek(cur_sec)
+        if was_playing:
+            engine.play()
+        track.source_mode = req.source_mode
+        return _current_state()
+
+    @app.post("/api/transport/play")
+    def transport_play():
+        engine.play()
+        return {"is_playing": True, "clock_sec": engine.get_clock_seconds()}
+
+    @app.post("/api/transport/pause")
+    def transport_pause():
+        engine.pause()
+        return {"is_playing": False, "clock_sec": engine.get_clock_seconds()}
+
+    @app.post("/api/transport/seek")
+    def transport_seek(req: SeekRequest):
+        sec = engine.seek(req.seconds)
+        return {"clock_sec": sec}
+
+    @app.post("/api/record/start")
+    def record_start(req: RecordStartRequest):
+        path = engine.recorder.start(
+            export_mp3=req.export_mp3, prefix=engine.active_mode
+        )
+        return {"recording": True, "filename": path.name}
+
+    @app.post("/api/record/stop")
+    async def record_stop():
+        if not engine.recorder.is_recording:
+            raise HTTPException(status_code=400, detail="Không có bản thu đang chạy")
+        meta = await asyncio.to_thread(engine.recorder.stop)
+        return meta
+
+    @app.get("/api/recordings")
+    def list_recordings():
+        return {"recordings": engine.recorder.list_recordings()}
+
+    @app.get("/api/recordings/{filename}")
+    def download_recording(filename: str):
+        safe = Path(filename).name
+        target = engine.recorder.recordings_dir / safe
+        if not target.exists():
+            raise HTTPException(status_code=404, detail="Không tìm thấy file thu âm")
+        return FileResponse(str(target), filename=safe)
+
+    @app.delete("/api/recordings/{filename}")
+    def delete_recording(filename: str):
+        if not engine.recorder.delete_recording(filename):
+            raise HTTPException(status_code=404, detail="Không tìm thấy file thu âm")
+        return {"deleted": Path(filename).name}
+
+    @app.websocket("/ws/studio")
+    async def studio_ws(ws: WebSocket):
+        await ws.accept()
+
+        async def _sender() -> None:
+            while True:
+                await ws.send_json(
+                    {
+                        "type": "telemetry",
+                        "payload": engine.get_telemetry().model_dump(),
+                    }
+                )
+                await asyncio.sleep(1.0 / 30.0)
+
+        send_task = asyncio.create_task(_sender())
+        try:
+            while True:
+                msg = await ws.receive_json()
+                if msg.get("type") == "patch" and isinstance(msg.get("payload"), dict):
+                    payload = dict(msg["payload"])
+                    if "bpm" in payload:
+                        state_holder["bpm_override"] = float(payload["bpm"])
+                    engine.update_params(payload)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            send_task.cancel()
+
+    return app
+
+
+app = create_app()
