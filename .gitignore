@@ -4,8 +4,7 @@ backend/recordings/
 backend/data/
 backend/**/__pycache__/
 *.pyc
-frontend/node_modules/
-frontend/dist/
 Vocal Studio.app/
+_Delete/
 .superpowers/
 .DS_Store

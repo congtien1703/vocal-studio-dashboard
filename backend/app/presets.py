@@ -13,6 +13,34 @@ from app.models import (
     ToneParams,
 )
 
+MODE_METADATA: list[dict[str, str]] = [
+    {
+        "id": "hat_live",
+        "label": "Hát Live",
+        "desc": "Auto-Tune khóa tone + Reverb Plate & Delay nhịp BPM",
+    },
+    {
+        "id": "livestream_giao_vien",
+        "label": "Giảng Dạy (Thầy Cô)",
+        "desc": "Rõ chữ, êm tai học viên, cắt sạch tiếng quạt/gõ phím",
+    },
+    {
+        "id": "livestream_ban_hang",
+        "label": "Bán Hàng (Chốt Đơn)",
+        "desc": "Giọng dày có lực, nén chống vỡ khi hô to, lọc ồn gắt",
+    },
+    {
+        "id": "livestream_ca_nhac",
+        "label": "Live Ca Nhạc",
+        "desc": "Vừa giao lưu (phím T) vừa hát Auto-Tune đẩy sang OBS",
+    },
+    {
+        "id": "podcast",
+        "label": "Podcast / Thu Âm",
+        "desc": "Giọng trầm ấm chuẩn phát thanh, sạch tuyệt đối",
+    },
+]
+
 
 def default_mode_config(mode: ModeName) -> ModeConfig:
     if mode == "hat_live":
@@ -31,15 +59,83 @@ def default_mode_config(mode: ModeName) -> ModeConfig:
                 highpass_hz=100.0,
                 gate_threshold_db=-38.0,
                 noise_reduction=0.45,
+                voice_only_filter=True,
                 eq_low_db=-1.0,
                 eq_mid_db=1.5,
                 eq_high_db=2.0,
                 compressor_amount=0.45,
                 deesser_amount=0.35,
             ),
-            mixer=MixerParams(vocal_volume=0.95, music_volume=0.55, master_volume=0.90),
+            mixer=MixerParams(
+                vocal_volume=0.95,
+                music_volume=0.55,
+                master_volume=0.90,
+                record_source="vocal_only",
+            ),
         )
-    if mode == "livestream":
+    if mode == "livestream_giao_vien":
+        return ModeConfig(
+            auto_tune=AutoTuneParams(enabled=False, retune_speed=0.0, humanize=1.0),
+            space=SpaceParams(
+                reverb_style="room",
+                reverb_wet=0.0,
+                reverb_decay=0.20,
+                delay_division="off",
+                delay_wet=0.0,
+                delay_feedback=0.0,
+            ),
+            tone=ToneParams(
+                input_gain_db=6.0,
+                highpass_hz=95.0,
+                gate_threshold_db=-35.0,
+                noise_reduction=0.72,
+                voice_only_filter=True,
+                eq_low_db=0.5,
+                eq_mid_db=2.5,
+                eq_high_db=1.5,
+                compressor_amount=0.60,
+                deesser_amount=0.45,
+            ),
+            mixer=MixerParams(
+                vocal_volume=1.0,
+                music_volume=0.18,
+                master_volume=0.90,
+                mute_mic_in_monitor=True,
+                record_source="vocal_only",
+            ),
+        )
+    if mode == "livestream_ban_hang":
+        return ModeConfig(
+            auto_tune=AutoTuneParams(enabled=False, retune_speed=0.0, humanize=1.0),
+            space=SpaceParams(
+                reverb_style="room",
+                reverb_wet=0.06,
+                reverb_decay=0.25,
+                delay_division="off",
+                delay_wet=0.0,
+                delay_feedback=0.0,
+            ),
+            tone=ToneParams(
+                input_gain_db=7.0,
+                highpass_hz=105.0,
+                gate_threshold_db=-32.0,
+                noise_reduction=0.78,
+                voice_only_filter=True,
+                eq_low_db=1.5,
+                eq_mid_db=2.5,
+                eq_high_db=2.5,
+                compressor_amount=0.72,
+                deesser_amount=0.45,
+            ),
+            mixer=MixerParams(
+                vocal_volume=1.05,
+                music_volume=0.32,
+                master_volume=0.92,
+                mute_mic_in_monitor=True,
+                record_source="vocal_only",
+            ),
+        )
+    if mode == "livestream_ca_nhac":
         return ModeConfig(
             auto_tune=AutoTuneParams(enabled=True, retune_speed=0.40, humanize=0.50),
             space=SpaceParams(
@@ -55,13 +151,19 @@ def default_mode_config(mode: ModeName) -> ModeConfig:
                 highpass_hz=100.0,
                 gate_threshold_db=-36.0,
                 noise_reduction=0.55,
+                voice_only_filter=True,
                 eq_low_db=0.5,
                 eq_mid_db=2.0,
                 eq_high_db=1.5,
                 compressor_amount=0.55,
                 deesser_amount=0.35,
             ),
-            mixer=MixerParams(vocal_volume=0.95, music_volume=0.48, master_volume=0.90),
+            mixer=MixerParams(
+                vocal_volume=0.95,
+                music_volume=0.48,
+                master_volume=0.90,
+                record_source="vocal_only",
+            ),
         )
     return ModeConfig(
         auto_tune=AutoTuneParams(enabled=False, retune_speed=0.0, humanize=1.0),
@@ -75,20 +177,22 @@ def default_mode_config(mode: ModeName) -> ModeConfig:
         ),
         tone=ToneParams(
             input_gain_db=6.5,
-            highpass_hz=85.0,
-            gate_threshold_db=-35.0,
-            noise_reduction=0.65,
-            eq_low_db=2.0,
+            highpass_hz=80.0,
+            gate_threshold_db=-36.0,
+            noise_reduction=0.70,
+            voice_only_filter=True,
+            eq_low_db=2.5,
             eq_mid_db=1.5,
             eq_high_db=1.0,
             compressor_amount=0.65,
-            deesser_amount=0.45,
+            deesser_amount=0.50,
         ),
         mixer=MixerParams(
             vocal_volume=1.0,
-            music_volume=0.22,
+            music_volume=0.15,
             master_volume=0.90,
             mute_mic_in_monitor=True,
+            record_source="vocal_only",
         ),
     )
 
@@ -128,7 +232,9 @@ class PresetStore:
     def list_defaults(self) -> dict[ModeName, ModeConfig]:
         return {
             "hat_live": default_mode_config("hat_live"),
-            "livestream": default_mode_config("livestream"),
+            "livestream_giao_vien": default_mode_config("livestream_giao_vien"),
+            "livestream_ban_hang": default_mode_config("livestream_ban_hang"),
+            "livestream_ca_nhac": default_mode_config("livestream_ca_nhac"),
             "podcast": default_mode_config("podcast"),
         }
 

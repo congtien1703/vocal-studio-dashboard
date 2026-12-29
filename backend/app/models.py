@@ -3,7 +3,13 @@ from __future__ import annotations
 from typing import Literal
 from pydantic import BaseModel, Field
 
-ModeName = Literal["hat_live", "livestream", "podcast"]
+ModeName = Literal[
+    "hat_live",
+    "livestream_giao_vien",
+    "livestream_ban_hang",
+    "livestream_ca_nhac",
+    "podcast",
+]
 ScaleType = Literal["major", "minor"]
 DelayDivision = Literal["off", "1/4", "1/8", "1/8d"]
 ReverbStyle = Literal["room", "hall", "plate"]

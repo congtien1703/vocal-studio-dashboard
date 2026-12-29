@@ -22,7 +22,7 @@ def test_dsp_chain_processes_block_fast_and_finite():
 
 def test_talk_mode_bypasses_reverb_and_autotune_without_nans():
     chain = VocalDspChain(sample_rate=48000)
-    cfg = default_mode_config("livestream")
+    cfg = default_mode_config("livestream_ca_nhac")
     chain.update_config(cfg, bpm=120.0, talk_mode=True)
     sig = 0.2 * np.sin(
         2 * np.pi * 220.0 * np.arange(512, dtype=np.float32) / 48000.0
@@ -36,7 +36,7 @@ def test_talk_mode_bypasses_reverb_and_autotune_without_nans():
 
 def test_talk_mode_does_not_blast_stale_speech_into_reverb_when_resuming_sing():
     chain = VocalDspChain(sample_rate=48000)
-    cfg = default_mode_config("livestream")
+    cfg = default_mode_config("livestream_ca_nhac")
     chain.update_config(cfg, bpm=120.0, talk_mode=True)
 
     # Feed loud speech during talk_mode=True

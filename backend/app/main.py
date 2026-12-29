@@ -21,7 +21,7 @@ from app.models import (
     TrackInfo,
 )
 from app.plugin_scanner import scan_macos_plugins
-from app.presets import PresetStore
+from app.presets import MODE_METADATA, PresetStore
 from app.youtube_service import YouTubeService
 
 
@@ -106,6 +106,10 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/modes")
+    def get_modes():
+        return {"modes": MODE_METADATA}
 
     @app.get("/api/state", response_model=StudioState)
     def get_state() -> StudioState:
@@ -297,16 +301,14 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         finally:
             send_task.cancel()
 
-    # Serve built React frontend directly for the Native macOS app (single-process mode)
-    frontend_dist = root.parent / "frontend" / "dist"
-    if frontend_dist.is_dir():
-        assets_dir = frontend_dist / "assets"
-        if assets_dir.is_dir():
-            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+    # Serve pure native HTML/CSS/JS UI directly from backend/static (zero React/Node required)
+    static_dir = Path(__file__).resolve().parent.parent / "static"
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
         @app.get("/", include_in_schema=False)
         def serve_index():
-            return FileResponse(str(frontend_dist / "index.html"))
+            return FileResponse(str(static_dir / "index.html"))
 
     return app
 

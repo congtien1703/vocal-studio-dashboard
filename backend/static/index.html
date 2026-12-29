@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vocal Studio Console</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">🎛️</div>
+      <div>
+        <h1>VOCAL STUDIO CONSOLE</h1>
+        <div class="status-row">
+          <span id="conn-dot" class="dot off"></span>
+          <span id="conn-label">Đang kết nối...</span>
+          <span id="obs-badge" class="badge cyan hidden">OBS / Stream Ready</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="mode-bar" id="mode-bar"></div>
+
+    <div class="actions">
+      <button id="btn-talk" class="btn" title="Phím tắt: T">Đang hát (FX)</button>
+      <button id="btn-mon-mic" class="btn" title="Tắt mic trong tai nghe kiểm âm">Nghe Mic</button>
+      <button id="btn-rec-src" class="btn green-soft" title="Chuyển nguồn thu âm">Chỉ thu giọng</button>
+      <button id="btn-record" class="btn" title="Phím tắt: R">● Thu âm</button>
+      <button id="btn-files" class="btn">File thu</button>
+      <button id="btn-devices" class="btn">⚙ Cài đặt</button>
+    </div>
+  </header>
+
+  <div id="routing-warning" class="banner-warn hidden"></div>
+
+  <main class="grid">
+    <!-- LEFT: YOUTUBE KARAOKE DECK -->
+    <section class="panel col-yt">
+      <div class="panel-head">
+        <span>YOUTUBE KARAOKE DECK</span>
+        <span id="tone-badge" class="badge green hidden"></span>
+      </div>
+
+      <form id="yt-form" class="search-row">
+        <input id="yt-input" type="text" placeholder="Tìm bài Karaoke trên YouTube hoặc dán link YouTube..." />
+        <button id="yt-submit" type="submit" class="btn amber">Tìm / Nạp</button>
+      </form>
+
+      <div id="yt-error" class="alert-err hidden"></div>
+      <div id="yt-results" class="results hidden"></div>
+
+      <div class="video-box">
+        <div id="yt-player"></div>
+        <div id="yt-placeholder" class="placeholder">Tìm bài Karaoke hoặc dán link YouTube để bắt đầu</div>
+        <div id="yt-loading" class="loading-overlay hidden">Đang tải nhạc & phân tích BPM / Tone...</div>
+      </div>
+
+      <div id="track-controls" class="track-controls hidden">
+        <div class="track-header">
+          <div class="track-meta">
+            <div id="track-title" class="track-title"></div>
+            <div id="track-channel" class="track-sub"></div>
+          </div>
+          <button id="btn-play" class="play-btn" title="Phím tắt: Space">▶</button>
+        </div>
+
+        <div class="seek-row">
+          <span id="clock-cur" class="mono">0:00</span>
+          <input id="seek-slider" type="range" min="0" max="100" step="0.5" value="0" />
+          <span id="clock-dur" class="mono">0:00</span>
+        </div>
+
+        <div class="meta-cards">
+          <div class="meta-card">
+            <label>BPM (Nhịp)</label>
+            <input id="bpm-input" type="number" min="40" max="240" step="0.5" value="120" />
+          </div>
+          <div class="meta-card">
+            <label>Tone / Âm giai</label>
+            <div class="row-inline">
+              <select id="key-select"></select>
+              <select id="scale-select">
+                <option value="major">Major</option>
+                <option value="minor">Minor</option>
+              </select>
+            </div>
+          </div>
+          <div class="meta-card">
+            <label>Nguồn nhạc</label>
+            <div id="source-box">
+              <button id="btn-separate" class="btn full">✨ Tách giọng</button>
+            </div>
+          </div>
+        </div>
+        <div id="sep-msg" class="sep-msg hidden"></div>
+      </div>
+    </section>
+
+    <!-- CENTER: STUDIO MIXER -->
+    <section class="panel col-mixer">
+      <div class="panel-head">
+        <span>STUDIO MIXER</span>
+        <span class="hint">Solo (S) chỉ tác động tai nghe</span>
+      </div>
+
+      <div class="mixer-strips">
+        <div class="strip">
+          <div class="strip-title">VOCAL</div>
+          <div class="strip-sub">Mic</div>
+          <div class="fader-wrap">
+            <div class="vu"><div id="vu-vocal" class="vu-fill"></div></div>
+            <input id="fader-vocal" class="v-fader" type="range" min="0" max="1.5" step="0.01" value="0.95" />
+          </div>
+          <div id="val-vocal" class="mono amber-txt">95%</div>
+          <div class="strip-btns">
+            <button id="mute-vocal" class="btn sm">M</button>
+            <button id="solo-vocal" class="btn sm">S</button>
+          </div>
+        </div>
+
+        <div class="strip">
+          <div class="strip-title">MUSIC</div>
+          <div class="strip-sub">YouTube</div>
+          <div class="fader-wrap">
+            <div class="vu"><div id="vu-music" class="vu-fill"></div></div>
+            <input id="fader-music" class="v-fader" type="range" min="0" max="1.5" step="0.01" value="0.55" />
+          </div>
+          <div id="val-music" class="mono amber-txt">55%</div>
+          <div class="strip-btns">
+            <button id="mute-music" class="btn sm">M</button>
+            <button id="solo-music" class="btn sm">S</button>
+          </div>
+        </div>
+
+        <div class="strip">
+          <div class="strip-title">MASTER</div>
+          <div class="strip-sub">Out / OBS</div>
+          <div class="fader-wrap">
+            <div class="vu"><div id="vu-master" class="vu-fill"></div></div>
+            <input id="fader-master" class="v-fader" type="range" min="0" max="1.5" step="0.01" value="0.90" />
+          </div>
+          <div id="val-master" class="mono amber-txt">90%</div>
+          <div class="strip-btns">
+            <button id="mute-master" class="btn sm">M</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT: VOCAL FX RACK -->
+    <div class="col-fx">
+      <!-- VOICE ISOLATION & TONE -->
+      <section class="panel">
+        <div class="panel-head">
+          <span>LỌC TẠP ÂM & GIỌNG NÓI</span>
+          <button id="btn-voice-only" class="pill green">Chỉ giọng nói: ON</button>
+        </div>
+
+        <div class="sliders-2">
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Độ nhạy Mic (Gain)</span><span id="val-gain" class="mono">+4.5 dB</span></div>
+            <input id="sl-gain" type="range" min="-12" max="24" step="0.5" value="4.5" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Khử nhiễu nền (AI)</span><span id="val-denoise" class="mono">45%</span></div>
+            <input id="sl-denoise" type="range" min="0" max="1" step="0.01" value="0.45" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Cắt ồn phòng (Gate)</span><span id="val-gate" class="mono">-38 dB</span></div>
+            <input id="sl-gate" type="range" min="-70" max="-10" step="1" value="-38" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Nén & Đẩy giọng</span><span id="val-comp" class="mono">45%</span></div>
+            <input id="sl-comp" type="range" min="0" max="1" step="0.01" value="0.45" />
+          </div>
+        </div>
+
+        <div class="sliders-3">
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Bass (Ấm)</span><span id="val-eq-low" class="mono">-1.0</span></div>
+            <input id="sl-eq-low" type="range" min="-12" max="12" step="0.5" value="-1" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Mid (Rõ)</span><span id="val-eq-mid" class="mono">+1.5</span></div>
+            <input id="sl-eq-mid" type="range" min="-12" max="12" step="0.5" value="1.5" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Treble</span><span id="val-eq-high" class="mono">+2.0</span></div>
+            <input id="sl-eq-high" type="range" min="-12" max="12" step="0.5" value="2" />
+          </div>
+        </div>
+      </section>
+
+      <!-- AUTO-TUNE -->
+      <section class="panel">
+        <div class="panel-head">
+          <span>AUTO-TUNE (CHỈNH CAO ĐỘ)</span>
+          <button id="btn-autotune" class="pill green">ON</button>
+        </div>
+
+        <div class="pitch-box">
+          <div><small>Giọng vào</small><div id="pitch-in" class="mono big">--</div></div>
+          <div><small>Độ lệch</small><div id="pitch-cents" class="mono amber-txt">0 c</div></div>
+          <div><small>Khớp nốt</small><div id="pitch-out" class="mono big green-txt">--</div></div>
+        </div>
+
+        <select id="plugin-select" class="full-select">
+          <option value="">Built-in Low-Latency DSP (Mặc định)</option>
+        </select>
+
+        <div class="sliders-2">
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Retune Speed</span><span id="val-retune" class="mono">45%</span></div>
+            <input id="sl-retune" type="range" min="0" max="1" step="0.01" value="0.45" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Humanize</span><span id="val-humanize" class="mono">45%</span></div>
+            <input id="sl-humanize" type="range" min="0" max="1" step="0.01" value="0.45" />
+          </div>
+        </div>
+      </section>
+
+      <!-- STUDIO SPACE -->
+      <section class="panel">
+        <div class="panel-head">
+          <span>ÂM VANG PHÒNG THU (REVERB & DELAY)</span>
+          <span id="delay-ms-lbl" class="mono cyan-txt">375 ms</span>
+        </div>
+
+        <div class="seg-row" id="reverb-styles">
+          <button data-style="room" class="seg-btn">ROOM</button>
+          <button data-style="plate" class="seg-btn active">PLATE</button>
+          <button data-style="hall" class="seg-btn">HALL</button>
+        </div>
+
+        <div class="sliders-2">
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Độ vang (Reverb)</span><span id="val-rev-wet" class="mono">26%</span></div>
+            <input id="sl-rev-wet" type="range" min="0" max="1" step="0.01" value="0.26" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Độ ngân (Decay)</span><span id="val-rev-dec" class="mono">56%</span></div>
+            <input id="sl-rev-dec" type="range" min="0.05" max="0.98" step="0.01" value="0.56" />
+          </div>
+        </div>
+
+        <div class="seg-row" id="delay-divs">
+          <button data-div="off" class="seg-btn">Tắt Delay</button>
+          <button data-div="1/4" class="seg-btn">1/4</button>
+          <button data-div="1/8" class="seg-btn">1/8</button>
+          <button data-div="1/8d" class="seg-btn active">1/8d</button>
+        </div>
+
+        <div class="sliders-2">
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Delay Mix</span><span id="val-del-wet" class="mono">12%</span></div>
+            <input id="sl-del-wet" type="range" min="0" max="0.8" step="0.01" value="0.12" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Delay Repeat</span><span id="val-del-fb" class="mono">22%</span></div>
+            <input id="sl-del-fb" type="range" min="0" max="0.8" step="0.01" value="0.22" />
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- DEVICE MODAL -->
+  <div id="modal-devices" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Cài đặt Thiết bị Âm thanh & Plugin macOS</h2>
+        <button id="close-devices" class="btn sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <label>Micro đầu vào (Input)</label>
+        <select id="dev-input" class="full-select"></select>
+
+        <label>Tai nghe kiểm âm (Monitor Output)</label>
+        <select id="dev-monitor" class="full-select"></select>
+
+        <label>Đầu ra Livestream (OBS / TikTok Live — BlackHole 2ch)</label>
+        <select id="dev-stream" class="full-select"></select>
+        <div id="blackhole-hint" class="banner-warn hidden">
+          Chưa thấy BlackHole 2ch. Cài bằng: <code>brew install blackhole-2ch</code>
+        </div>
+
+        <label>Buffer Size</label>
+        <select id="dev-blocksize" class="full-select">
+          <option value="128">128 samples (~5–8ms — Siêu nhạy)</option>
+          <option value="256">256 samples (~8–12ms — Nhanh)</option>
+          <option value="512" selected>512 samples (~11–16ms — Khuyên dùng, sạch rè)</option>
+        </select>
+      </div>
+      <div class="modal-foot">
+        <button id="rescan-plugins" class="btn">Quét lại Plugin AU/VST3</button>
+        <button id="save-devices" class="btn amber">Lưu & Áp dụng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RECORDINGS DRAWER -->
+  <div id="drawer-files" class="modal right hidden">
+    <div class="drawer-card">
+      <div class="modal-head">
+        <h2>Bản thu âm đã lưu</h2>
+        <button id="close-files" class="btn sm">✕</button>
+      </div>
+      <div id="recordings-list" class="rec-list"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

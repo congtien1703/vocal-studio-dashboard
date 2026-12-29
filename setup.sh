@@ -1,27 +1,48 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PYTHON_BIN="${PYTHON_BIN:-/usr/local/bin/python3.12}"
 
-if [ ! -x "$PYTHON_BIN" ]; then
-  PYTHON_BIN="$(command -v python3)"
-fi
+find_python() {
+  for cand in \
+    "${PYTHON_BIN:-}" \
+    /opt/homebrew/bin/python3.12 \
+    /usr/local/bin/python3.12 \
+    /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 \
+    /opt/homebrew/bin/python3.11 \
+    /usr/local/bin/python3.11 \
+    /opt/homebrew/bin/python3.13 \
+    /usr/local/bin/python3.13 \
+    "$(command -v python3 2>/dev/null || true)"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
 
-echo "==> Setting up Python backend venv ($PYTHON_BIN)..."
+PYTHON_BIN="$(find_python)" || {
+  echo "ERROR: Không tìm thấy Python 3. Cài bằng: brew install python@3.12"
+  exit 1
+}
+
+echo "==> Arch: $(uname -m) | Python: $PYTHON_BIN ($("$PYTHON_BIN" --version))"
+echo "==> Setting up Python venv (zero Node/React required)..."
 "$PYTHON_BIN" -m venv "$ROOT_DIR/backend/.venv"
 "$ROOT_DIR/backend/.venv/bin/pip" install -q --upgrade pip
 "$ROOT_DIR/backend/.venv/bin/pip" install -q -r "$ROOT_DIR/backend/requirements.txt"
 
-echo "==> Installing frontend packages..."
-(cd "$ROOT_DIR/frontend" && npm install --no-audit --no-fund)
-
-echo "==> Checking optional macOS livestream audio router (BlackHole 2ch)..."
-if system_profiler SPAudioDataType 2>/dev/null | grep -qi "BlackHole"; then
-  echo "    BlackHole detected!"
-else
-  echo "    [Optional] BlackHole 2ch not found. For clean OBS/TikTok Live routing, run:"
-  echo "      brew install blackhole-2ch"
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "    [Warning] Chưa cài ffmpeg. Chạy: brew install ffmpeg"
 fi
 
-echo "==> Setup complete! Run ./start.sh to launch Vocal Studio Dashboard."
+if system_profiler SPAudioDataType 2>/dev/null | grep -qi "BlackHole"; then
+  echo "    BlackHole 2ch detected!"
+else
+  echo "    [Optional] Để đẩy tiếng sạch sang OBS/TikTok Live, chạy: brew install blackhole-2ch"
+fi
+
+"$ROOT_DIR/build_mac_app.sh"
+echo "==> Setup hoàn tất! Bấm đúp 'Vocal Studio.app' hoặc chạy ./start.sh"

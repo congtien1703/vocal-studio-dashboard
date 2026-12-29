@@ -4,10 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_BUNDLE="$ROOT_DIR/Vocal Studio.app"
 
-echo "==> Building production frontend..."
-(cd "$ROOT_DIR/frontend" && npm run build)
-
-echo "==> Creating native macOS app bundle: $APP_BUNDLE"
+echo "==> Creating portable native macOS app bundle: $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
@@ -23,9 +20,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
   <key>CFBundleIdentifier</key>
   <string>com.local.vocalstudio</string>
   <key>CFBundleVersion</key>
-  <string>1.0.0</string>
+  <string>2.0.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>2.0.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
@@ -35,17 +32,27 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Vocal Studio cần quyền Micro để thu giọng hát, lọc tạp âm và xử lý Auto-Tune thời gian thực.</string>
+  <string>Vocal Studio cần quyền Micro để thu giọng nói, lọc tạp âm và xử lý Auto-Tune thời gian thực.</string>
 </dict>
 </plist>
 EOF
 
-cat > "$APP_BUNDLE/Contents/MacOS/VocalStudio" <<EOF
+cat > "$APP_BUNDLE/Contents/MacOS/VocalStudio" <<'EOF'
 #!/usr/bin/env bash
-export PATH="/usr/local/bin:/opt/homebrew/bin:\$PATH"
-cd "$ROOT_DIR/backend"
-exec "$ROOT_DIR/backend/.venv/bin/python" "$ROOT_DIR/backend/native_app.py"
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+APP_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+VENV_PY="$APP_DIR/backend/.venv/bin/python"
+
+# Auto-setup if copied to a new Mac (Apple Silicon or Intel)
+if [ ! -x "$VENV_PY" ]; then
+  "$APP_DIR/setup.sh"
+fi
+
+cd "$APP_DIR/backend"
+exec "$VENV_PY" "$APP_DIR/backend/native_app.py"
 EOF
 
 chmod +x "$APP_BUNDLE/Contents/MacOS/VocalStudio"
-echo "==> Done! Double-click 'Vocal Studio.app' or run: open \"$APP_BUNDLE\""
+echo "==> Done! Portable across Intel & Apple Silicon Macs."
