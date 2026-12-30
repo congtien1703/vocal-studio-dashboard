@@ -111,6 +111,7 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
             routing=engine.routing_status,
             track=state_holder["track"],
             bpm_override=state_holder["bpm_override"],
+            neural_gtcrn_available=engine.dsp._neural_isolator.available,
         )
 
     @app.get("/api/health")

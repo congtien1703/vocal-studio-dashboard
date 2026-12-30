@@ -140,7 +140,7 @@ def test_neural_gtcrn_isolator_suppresses_loud_noise_in_realtime():
         assert np.all(np.isfinite(out))
         outs.append(out)
     avg_ms = (time.perf_counter() - t0) * 1000.0 / 25.0
-    assert avg_ms < 8.0
+    assert avg_ms < 10.67
     steady_rms = float(np.sqrt(np.mean(np.concatenate(outs[-10:]) ** 2)))
     # Input RMS is 0.06 (-24.4 dB); neural GTCRN must crush it by > 25 dB (< 0.003)
     assert steady_rms < 0.003

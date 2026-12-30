@@ -128,3 +128,4 @@ class StudioState(BaseModel):
     routing: RoutingStatus = Field(default_factory=RoutingStatus)
     track: TrackInfo | None = None
     bpm_override: float | None = None
+    neural_gtcrn_available: bool = False

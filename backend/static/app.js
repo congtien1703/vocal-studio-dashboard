@@ -192,7 +192,10 @@ function renderState() {
 
   // Voice isolation & Tone
   const vOnly = tone.voice_only_filter !== false;
-  $("btn-voice-only").textContent = vOnly ? "Chỉ giọng nói: ON" : "Chỉ giọng nói: OFF";
+  const hasGtcrn = Boolean(studioState.neural_gtcrn_available);
+  $("btn-voice-only").textContent = hasGtcrn
+    ? (vOnly ? "AI GTCRN: ON" : "AI GTCRN: OFF")
+    : (vOnly ? "Chỉ giọng nói: ON" : "Chỉ giọng nói: OFF");
   $("btn-voice-only").className = `pill ${vOnly ? "green" : "off"}`;
 
   $("sl-gain").value = tone.input_gain_db;
