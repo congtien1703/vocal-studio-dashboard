@@ -72,7 +72,7 @@ if [ -n "$PY_CFG" ] && [ -x "$PY_CFG" ] && command -v clang >/dev/null 2>&1; the
   LDFLAGS="$("$PY_CFG" --ldflags --embed)"
   echo "==> Compiling native $ARCH Mach-O launcher (embedding Python for TCC mic permission)..."
   # shellcheck disable=SC2086
-  clang -O2 -arch "$ARCH" $CFLAGS "$ROOT_DIR/scripts/launcher.c" \
+  clang -O2 -arch "$ARCH" -DDEFAULT_PROJECT_DIR="\"$ROOT_DIR\"" $CFLAGS "$ROOT_DIR/scripts/launcher.c" \
     $LDFLAGS -Wl,-rpath,"$PY_LIBDIR" \
     -o "$APP_BUNDLE/Contents/MacOS/VocalStudio"
 else

@@ -1,5 +1,6 @@
 /* Native macOS Mach-O launcher embedding Python in-process so macOS TCC
  * attributes kTCCServiceMicrophone directly to Vocal Studio.app.
+ * Works whether Vocal Studio.app stays in the project folder OR is dragged to /Applications.
  */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
@@ -10,6 +11,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#ifndef DEFAULT_PROJECT_DIR
+#define DEFAULT_PROJECT_DIR ""
+#endif
+
+static int has_backend(const char *dir) {
+    if (!dir || dir[0] == '\0') return 0;
+    char probe[PATH_MAX];
+    snprintf(probe, sizeof(probe), "%s/backend/native_app.py", dir);
+    return access(probe, R_OK) == 0;
+}
 
 int main(int argc, char *argv[]) {
     char exe_raw[PATH_MAX];
@@ -24,15 +36,37 @@ int main(int argc, char *argv[]) {
         exe_real[sizeof(exe_real) - 1] = '\0';
     }
 
-    /* .../vocal-studio-dashboard/Vocal Studio.app/Contents/MacOS/VocalStudio
-     * -> go up 4 levels to vocal-studio-dashboard
-     */
+    /* Try sibling folder first (up 4 levels from .../Vocal Studio.app/Contents/MacOS/VocalStudio) */
     char app_dir[PATH_MAX];
     strncpy(app_dir, exe_real, sizeof(app_dir) - 1);
     app_dir[sizeof(app_dir) - 1] = '\0';
     for (int i = 0; i < 4; i++) {
         char *d = dirname(app_dir);
         memmove(app_dir, d, strlen(d) + 1);
+    }
+
+    /* Fallback 1: compile-time project path (when dragged to /Applications or Desktop) */
+    if (!has_backend(app_dir) && has_backend(DEFAULT_PROJECT_DIR)) {
+        strncpy(app_dir, DEFAULT_PROJECT_DIR, sizeof(app_dir) - 1);
+        app_dir[sizeof(app_dir) - 1] = '\0';
+    }
+
+    /* Fallback 2: ~/Desktop/vocal-studio-dashboard */
+    if (!has_backend(app_dir)) {
+        const char *home = getenv("HOME");
+        if (home) {
+            char desk[PATH_MAX];
+            snprintf(desk, sizeof(desk), "%s/Desktop/vocal-studio-dashboard", home);
+            if (has_backend(desk)) {
+                strncpy(app_dir, desk, sizeof(app_dir) - 1);
+                app_dir[sizeof(app_dir) - 1] = '\0';
+            }
+        }
+    }
+
+    if (!has_backend(app_dir)) {
+        fprintf(stderr, "Cannot locate vocal-studio-dashboard/backend directory\n");
+        return 1;
     }
 
     /* Ensure Homebrew & system tools (ffmpeg, node) are in PATH */
