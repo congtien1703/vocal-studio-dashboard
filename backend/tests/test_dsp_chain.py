@@ -47,10 +47,10 @@ def test_talk_mode_does_not_blast_stale_speech_into_reverb_when_resuming_sing():
     for _ in range(40):
         chain.process_block(speech)
 
-    # Pause 2 blocks (~10ms) to flush 1-hop OLA buffer, then switch back to sing mode
+    # Pause ~80ms (15 blocks) to flush neural GTCRN resampler/STFT pipeline, then switch back to sing mode
     silence = np.zeros(256, dtype=np.float32)
-    chain.process_block(silence)
-    chain.process_block(silence)
+    for _ in range(15):
+        chain.process_block(silence)
     chain.update_config(cfg, bpm=120.0, talk_mode=False)
     tail_peak = 0.0
     for _ in range(10):
@@ -120,6 +120,28 @@ def test_voice_isolator_rejects_loud_broadband_noise():
         outs.append(out)
     steady_rms = float(np.sqrt(np.mean(np.concatenate(outs[-10:]) ** 2)))
     assert steady_rms < 0.01
+
+
+def test_neural_gtcrn_isolator_suppresses_loud_noise_in_realtime():
+    from app.dsp_chain import _NeuralVoiceIsolator
+
+    iso = _NeuralVoiceIsolator(sample_rate=48000)
+    assert iso.available is True
+    rng = np.random.default_rng(7)
+    outs = []
+    t0 = time.perf_counter()
+    for _ in range(25):
+        loud_noise = rng.normal(0.0, 0.06, 512).astype(np.float32)
+        out = iso.process(loud_noise, strength=1.0)
+        assert out.shape == (512,)
+        assert np.all(np.isfinite(out))
+        outs.append(out)
+    avg_ms = (time.perf_counter() - t0) * 1000.0 / 25.0
+    assert avg_ms < 8.0
+    steady_rms = float(np.sqrt(np.mean(np.concatenate(outs[-10:]) ** 2)))
+    # Input RMS is 0.06 (-24.4 dB); neural GTCRN must crush it by > 25 dB (< 0.003)
+    assert steady_rms < 0.003
+
 
 
 

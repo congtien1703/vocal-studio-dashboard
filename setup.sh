@@ -34,6 +34,13 @@ echo "==> Setting up Python venv (zero Node/React required)..."
 "$ROOT_DIR/backend/.venv/bin/pip" install -q --upgrade pip
 "$ROOT_DIR/backend/.venv/bin/pip" install -q -r "$ROOT_DIR/backend/requirements.txt"
 
+MODEL_FILE="$ROOT_DIR/backend/models/gtcrn_simple.onnx"
+if [ ! -f "$MODEL_FILE" ]; then
+  echo "==> Downloading neural AI voice-isolation model (GTCRN, 535 KB)..."
+  mkdir -p "$ROOT_DIR/backend/models"
+  curl -fSL "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx" -o "$MODEL_FILE" || true
+fi
+
 if ! command -v ffmpeg >/dev/null 2>&1; then
   echo "    [Warning] Chưa cài ffmpeg. Chạy: brew install ffmpeg"
 fi
