@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import subprocess
 from contextlib import asynccontextmanager, suppress
@@ -9,7 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -84,8 +85,19 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
 
     app = FastAPI(title="Vocal Studio Dashboard API", lifespan=lifespan)
 
+    _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "testserver"})
+
     @app.middleware("http")
-    async def no_cache_ui(request, call_next):
+    async def loopback_security_and_cache(request, call_next):
+        host = (request.url.hostname or "").lower()
+        if host and host not in _LOOPBACK_HOSTS:
+            return JSONResponse({"detail": "Forbidden host"}, status_code=403)
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            origin = request.headers.get("origin")
+            if origin:
+                orig_host = (urlparse(origin).hostname or "").lower()
+                if orig_host not in _LOOPBACK_HOSTS:
+                    return JSONResponse({"detail": "Cross-origin write forbidden"}, status_code=403)
         response = await call_next(request)
         if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -235,7 +247,10 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         target_vid = video_id or (track.video_id if track else None)
         if not target_vid:
             raise HTTPException(status_code=400, detail="Chưa chọn bài nhạc YouTube")
-        status = youtube.get_separation_status(target_vid)
+        try:
+            status = youtube.get_separation_status(target_vid)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if status.status == "ready" and track and track.video_id == target_vid:
             track.beat_ready = True
         return status
@@ -295,7 +310,7 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
     @app.post("/api/recordings/{filename}/reveal")
     def reveal_recording_in_finder(filename: str):
         target = _safe_recording_path(filename)
-        subprocess.Popen(["open", "-R", str(target)])
+        subprocess.run(["open", "-R", str(target)], timeout=5, check=False)
         return {"revealed": target.name}
 
     @app.delete("/api/recordings/{filename}")
@@ -328,8 +343,12 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         send_task = asyncio.create_task(_sender())
         try:
             while True:
-                msg = await ws.receive_json()
-                if msg.get("type") == "patch" and isinstance(msg.get("payload"), dict):
+                try:
+                    msg = await ws.receive_json()
+                except json.JSONDecodeError:
+                    await ws.send_json({"type": "error", "detail": "Invalid JSON"})
+                    continue
+                if isinstance(msg, dict) and msg.get("type") == "patch" and isinstance(msg.get("payload"), dict):
                     try:
                         _apply_patch_safe(msg["payload"])
                     except (TypeError, ValueError, ValidationError) as exc:

@@ -91,13 +91,17 @@ int main(int argc, char *argv[]) {
 
     PyConfig config;
     PyConfig_InitPythonConfig(&config);
+    config.parse_argv = 0;
     PyStatus status;
 
     status = PyConfig_SetBytesString(&config, &config.executable, venv_py);
     if (PyStatus_Exception(status)) goto fail;
 
-    char *py_argv[] = { venv_py, script_path };
-    status = PyConfig_SetBytesArgv(&config, 2, py_argv);
+    status = PyConfig_SetBytesString(&config, &config.run_filename, script_path);
+    if (PyStatus_Exception(status)) goto fail;
+
+    char *py_argv[] = { script_path };
+    status = PyConfig_SetBytesArgv(&config, 1, py_argv);
     if (PyStatus_Exception(status)) goto fail;
 
     status = Py_InitializeFromConfig(&config);

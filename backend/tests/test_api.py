@@ -67,4 +67,10 @@ def test_security_blocks_arbitrary_plugin_and_cross_origin_ws(tmp_path: Path):
     except Exception:
         pass
 
+    # Reject cross-origin mutating HTTP POST (CSRF defense)
+    r_csrf = client.post(
+        "/api/record/start", headers={"origin": "https://evil.example"}
+    )
+    assert r_csrf.status_code == 403
+
 

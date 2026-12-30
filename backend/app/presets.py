@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -210,6 +212,7 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
 class PresetStore:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = threading.Lock()
         self._overrides: dict[str, dict[str, Any]] = {}
         self._load()
 
@@ -223,37 +226,34 @@ class PresetStore:
         except (OSError, json.JSONDecodeError):
             self._overrides = {}
 
-    def _save(self) -> None:
+    def _save_unlocked(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(self._overrides, indent=2), encoding="utf-8")
         tmp.replace(self.path)
 
-    def list_defaults(self) -> dict[ModeName, ModeConfig]:
-        return {
-            "hat_live": default_mode_config("hat_live"),
-            "livestream_giao_vien": default_mode_config("livestream_giao_vien"),
-            "livestream_ban_hang": default_mode_config("livestream_ban_hang"),
-            "livestream_ca_nhac": default_mode_config("livestream_ca_nhac"),
-            "podcast": default_mode_config("podcast"),
-        }
-
     def get_mode(self, mode: ModeName) -> ModeConfig:
-        base = default_mode_config(mode).model_dump()
-        override = self._overrides.get(mode)
-        if override:
-            base = _deep_merge(base, override)
+        with self._lock:
+            base = default_mode_config(mode).model_dump()
+            override = self._overrides.get(mode)
+            if override:
+                base = _deep_merge(base, override)
         return ModeConfig.model_validate(base)
 
     def update_mode(self, mode: ModeName, patch: dict[str, Any]) -> ModeConfig:
-        current = self.get_mode(mode).model_dump()
-        merged = _deep_merge(current, patch)
-        validated = ModeConfig.model_validate(merged)
-        self._overrides[mode] = validated.model_dump()
-        self._save()
-        return validated
+        with self._lock:
+            base = default_mode_config(mode).model_dump()
+            override = self._overrides.get(mode)
+            if override:
+                base = _deep_merge(base, override)
+            merged = _deep_merge(base, patch)
+            validated = ModeConfig.model_validate(merged)
+            self._overrides[mode] = validated.model_dump()
+            self._save_unlocked()
+            return validated
 
     def reset_mode(self, mode: ModeName) -> ModeConfig:
-        self._overrides.pop(mode, None)
-        self._save()
-        return default_mode_config(mode)
+        with self._lock:
+            self._overrides.pop(mode, None)
+            self._save_unlocked()
+            return default_mode_config(mode)

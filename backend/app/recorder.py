@@ -26,7 +26,8 @@ class AsyncAudioRecorder:
         self.recordings_dir = recordings_dir
         self.recordings_dir.mkdir(parents=True, exist_ok=True)
         self.sample_rate = sample_rate
-        self._queue: queue.SimpleQueue[np.ndarray | None] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=256)
         self._thread: threading.Thread | None = None
         self._active = False
         self._export_mp3 = False
@@ -46,58 +47,70 @@ class AsyncAudioRecorder:
         return max(0.0, time.monotonic() - self._start_time)
 
     def start(self, export_mp3: bool = False, prefix: str = "studio") -> Path:
-        if self._active and self._current_path is not None:
-            return self._current_path
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        wav_path = self.recordings_dir / f"{prefix}_{ts}.wav"
-        suffix = 1
-        while wav_path.exists():
-            wav_path = self.recordings_dir / f"{prefix}_{ts}_{suffix}.wav"
-            suffix += 1
-        self._current_path = wav_path
-        self._export_mp3 = export_mp3
-        self._frames_written = 0
-        self._last_error = None
-        self._queue = queue.SimpleQueue()
-        self._active = True
-        self._start_time = time.monotonic()
+        with self._lock:
+            if self._active and self._current_path is not None:
+                return self._current_path
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            wav_path = self.recordings_dir / f"{prefix}_{ts}.wav"
+            suffix = 1
+            while wav_path.exists():
+                wav_path = self.recordings_dir / f"{prefix}_{ts}_{suffix}.wav"
+                suffix += 1
+            self._current_path = wav_path
+            self._export_mp3 = export_mp3
+            self._frames_written = 0
+            self._last_error = None
+            self._queue = queue.Queue(maxsize=256)
+            self._active = True
+            self._start_time = time.monotonic()
 
-        def _writer() -> None:
-            try:
-                with sf.SoundFile(
-                    str(wav_path),
-                    mode="w",
-                    samplerate=self.sample_rate,
-                    channels=2,
-                    subtype="PCM_16",
-                ) as out_file:
-                    while True:
-                        block = self._queue.get()
-                        if block is None:
-                            break
-                        out_file.write(block)
-                        self._frames_written += int(block.shape[0])
-            except Exception as exc:
-                self._last_error = str(exc)
-                self._active = False
+            def _writer() -> None:
+                try:
+                    with sf.SoundFile(
+                        str(wav_path),
+                        mode="w",
+                        samplerate=self.sample_rate,
+                        channels=2,
+                        subtype="PCM_16",
+                    ) as out_file:
+                        while True:
+                            block = self._queue.get()
+                            if block is None:
+                                break
+                            out_file.write(block)
+                            self._frames_written += int(block.shape[0])
+                except Exception as exc:
+                    self._last_error = str(exc)
+                    self._active = False
 
-        self._thread = threading.Thread(target=_writer, daemon=True)
-        self._thread.start()
-        return wav_path
+            self._thread = threading.Thread(target=_writer, daemon=True)
+            self._thread.start()
+            return wav_path
 
     def push_block(self, stereo: np.ndarray) -> None:
         if not self._active:
             return
-        self._queue.put(np.asarray(stereo, dtype=np.float32).copy())
+        try:
+            self._queue.put_nowait(np.asarray(stereo, dtype=np.float32).copy())
+        except queue.Full:
+            pass
 
     def stop(self) -> RecordingMeta:
-        if not self._active or self._current_path is None:
-            raise RuntimeError("Recorder is not active")
-        self._active = False
-        self._queue.put(None)
-        if self._thread is not None:
-            self._thread.join(timeout=15.0)
-            self._thread = None
+        with self._lock:
+            if not self._active or self._current_path is None:
+                if self._last_error:
+                    raise RuntimeError(f"Recording failed: {self._last_error}")
+                raise RuntimeError("Recorder is not active")
+            self._active = False
+            try:
+                self._queue.put(None, timeout=1.0)
+            except queue.Full:
+                pass
+            if self._thread is not None:
+                self._thread.join(timeout=15.0)
+                if self._thread.is_alive():
+                    raise RuntimeError("Recorder flush timed out")
+                self._thread = None
 
         final_path = self._current_path
         duration_sec = round(float(self._frames_written) / float(self.sample_rate), 2)

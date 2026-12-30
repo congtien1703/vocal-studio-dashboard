@@ -62,15 +62,39 @@ function calcDelayMs(bpm, div) {
   return `${Math.round((60000 / Math.max(40, bpm || 120)) * mult)} ms`;
 }
 
-function sendPatch(patch) {
+let patchTimer = null;
+let pendingPatch = {};
+
+function mergePatchObj(target, src) {
+  for (const [k, v] of Object.entries(src)) {
+    if (v && typeof v === "object" && !Array.isArray(v) && target[k] && typeof target[k] === "object") {
+      mergePatchObj(target[k], v);
+    } else {
+      target[k] = v;
+    }
+  }
+}
+
+function flushPatch() {
+  patchTimer = null;
+  const payload = pendingPatch;
+  pendingPatch = {};
+  if (Object.keys(payload).length === 0) return;
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: "patch", payload: patch }));
+    ws.send(JSON.stringify({ type: "patch", payload }));
   } else {
     fetch("/api/params", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
+      body: JSON.stringify(payload),
     }).catch(() => {});
+  }
+}
+
+function sendPatch(patch) {
+  mergePatchObj(pendingPatch, patch);
+  if (!patchTimer) {
+    patchTimer = setTimeout(flushPatch, 35);
   }
 }
 
@@ -255,8 +279,9 @@ function renderState() {
     $("key-select").value = at.key;
     $("scale-select").value = at.scale;
     renderSourceBox(track);
-    if (lastVideoId !== track.video_id) {
-      lastVideoId = track.video_id;
+    const videoKey = `${track.video_id}:${Boolean(track.video_ready)}`;
+    if (lastVideoId !== videoKey) {
+      lastVideoId = videoKey;
       loadLocalVideo(track.video_id, track.video_ready);
     }
   }
@@ -298,6 +323,8 @@ function loadLocalVideo(videoId, videoReady) {
 
 function setVu(elId, val, muted) {
   const pct = muted ? 0 : Math.min(100, Math.round((val || 0) * 100));
+  if (domCache[elId] === pct) return;
+  domCache[elId] = pct;
   const el = $(elId);
   el.style.height = `${pct}%`;
   el.style.background = pct > 85 ? "#e11d48" : pct > 65 ? "#f59e0b" : "#10b981";
@@ -359,6 +386,9 @@ function renderTelemetry() {
           video.pause();
         }
       } else if (telemetry.is_playing && video.readyState >= 2) {
+        if (video.paused) {
+          video.play().catch(() => {});
+        }
         const now = performance.now();
         if (
           now - lastResyncMs >= RESYNC_COOLDOWN_MS &&

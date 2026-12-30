@@ -80,6 +80,11 @@ class StereoRingBuffer:
         self._r = (r + take) % self._cap
         return out
 
+    def discard(self, n: int) -> None:
+        """Advance read pointer without allocating an output buffer."""
+        take = min(max(0, n), self.available_read())
+        self._r = (self._r + take) % self._cap
+
 
 class StudioAudioEngine:
     def __init__(
@@ -162,19 +167,27 @@ class StudioAudioEngine:
             return self._config
 
     def reset_mode(self, mode: ModeName) -> ModeConfig:
-        cfg = self.presets.reset_mode(mode)
         with self._lock:
+            cfg = self.presets.reset_mode(mode)
             if self._active_mode == mode:
                 self._config = cfg
                 self._apply_track_context_unlocked()
+                if self._config.auto_tune.plugin_path != self.dsp._external_plugin_path:
+                    self.dsp.set_plugin(self._config.auto_tune.plugin_path)
                 self.dsp.update_config(self._config, self._bpm, self._talk_mode)
-        return self._config if self._active_mode == mode else cfg
+            return self._config if self._active_mode == mode else cfg
 
     def update_params(self, patch: dict[str, Any]) -> ModeConfig:
         patch = dict(patch)
         talk = patch.pop("talk_mode", None)
         bpm = patch.pop("bpm", None)
         with self._lock:
+            # Validate config patch BEFORE mutating any engine state
+            if patch:
+                new_cfg = self.presets.update_mode(self._active_mode, patch)
+            else:
+                new_cfg = self._config
+            self._config = new_cfg
             if talk is not None:
                 self._talk_mode = bool(talk)
             if bpm is not None:
@@ -182,11 +195,9 @@ class StudioAudioEngine:
             at_patch = patch.get("auto_tune")
             if isinstance(at_patch, dict):
                 if "key" in at_patch:
-                    self._track_key = str(at_patch["key"])
+                    self._track_key = self._config.auto_tune.key
                 if "scale" in at_patch:
-                    self._track_scale = str(at_patch["scale"])
-            if patch:
-                self._config = self.presets.update_mode(self._active_mode, patch)
+                    self._track_scale = self._config.auto_tune.scale
             self.dsp.update_config(self._config, self._bpm, self._talk_mode)
             return self._config
 
@@ -225,19 +236,6 @@ class StudioAudioEngine:
         return AudioDevicesResponse(
             inputs=inputs, outputs=outputs, blackhole_detected=blackhole
         )
-
-    def _find_device_index(self, name: str | None, is_input: bool) -> int | None:
-        if not name:
-            return None
-        devs = self.list_devices()
-        pool = devs.inputs if is_input else devs.outputs
-        for d in pool:
-            if d.name == name:
-                return d.index
-        for d in pool:
-            if name.lower() in d.name.lower():
-                return d.index
-        return None
 
     @staticmethod
     def _check_macos_mic_denied() -> bool:
@@ -454,12 +452,23 @@ class StudioAudioEngine:
 
     @staticmethod
     def _soft_limit(x: np.ndarray) -> np.ndarray:
-        # Transparent linear below 0.85, warm analog soft-saturation above 0.85
+        # Fast path: zero extra allocations when signal has headroom (<= 0.85)
+        if x.size == 0 or float(np.max(np.abs(x))) <= 0.85:
+            return x.astype(np.float32, copy=False)
+        ax = np.abs(x)
         return np.where(
-            np.abs(x) <= 0.85,
+            ax <= 0.85,
             x,
-            np.sign(x) * (0.85 + 0.13 * np.tanh((np.abs(x) - 0.85) / 0.13)),
+            np.sign(x) * (0.85 + 0.13 * np.tanh((ax - 0.85) / 0.13)),
         ).astype(np.float32)
+
+    @staticmethod
+    def _rms_vu(buf: np.ndarray) -> float:
+        flat = buf.reshape(-1)
+        if flat.size == 0:
+            return 0.0
+        rms = float(np.sqrt(float(np.dot(flat, flat)) / float(flat.size) + 1e-12))
+        return min(1.0, rms * 3.0)
 
     @staticmethod
     def mix_buses(
@@ -536,9 +545,7 @@ class StudioAudioEngine:
         mono_in = indata[:, 0] if indata.ndim > 1 else indata
         vocal_stereo, pitch = self.dsp.process_block(mono_in)
         self._vocal_ring.write(vocal_stereo)
-        self._vocal_vu = float(
-            min(1.0, np.sqrt(np.mean(vocal_stereo * vocal_stereo) + 1e-12) * 3.0)
-        )
+        self._vocal_vu = self._rms_vu(vocal_stereo)
         self._last_pitch = pitch
 
     def _monitor_out_callback(
@@ -549,10 +556,10 @@ class StudioAudioEngine:
         _status: sd.CallbackFlags,
     ) -> None:
         if self._input_stream is not None:
-            # Keep vocal ring latency tight (if > 6 blocks buffered due to slight clock drift, skip excess)
+            # Keep vocal ring latency tight without allocating discard buffers
             avail = self._vocal_ring.available_read()
             if avail > frames * 6:
-                self._vocal_ring.read(avail - frames * 2)
+                self._vocal_ring.discard(avail - frames * 2)
             vocal_stereo = self._vocal_ring.read(frames)
         else:
             vocal_stereo = np.zeros((frames, 2), dtype=np.float32)
@@ -573,12 +580,8 @@ class StudioAudioEngine:
             )
             self.recorder.push_block(rec_block)
 
-        self._music_vu = float(
-            min(1.0, np.sqrt(np.mean(music_stereo * music_stereo) + 1e-12) * 3.0)
-        )
-        self._master_vu = float(
-            min(1.0, np.sqrt(np.mean(stream_out * stream_out) + 1e-12) * 3.0)
-        )
+        self._music_vu = self._rms_vu(music_stereo)
+        self._master_vu = self._rms_vu(stream_out)
 
     def _stream_out_callback(
         self,

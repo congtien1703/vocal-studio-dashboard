@@ -127,8 +127,6 @@ class YouTubeService:
             if not vid or not _VIDEO_ID_RE.match(str(vid)):
                 continue
             thumb = item.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-            if not thumb and item.get("thumbnails"):
-                thumb = item["thumbnails"][-1].get("url", "")
             results.append(
                 SearchResult(
                     video_id=vid,
@@ -223,49 +221,58 @@ class YouTubeService:
 
         if not wav_path.exists():
             raw_tpl = str(tdir / "raw.%(ext)s")
-            dl_proc = subprocess.run(
-                [
-                    *build_yt_dlp_base_cmd(),
-                    "-f",
-                    "bestaudio/best",
-                    "--no-playlist",
-                    "-o",
-                    raw_tpl,
-                    url,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if dl_proc.returncode != 0:
-                raise RuntimeError(dl_proc.stderr.strip() or "Failed to download YouTube audio")
+            try:
+                dl_proc = subprocess.run(
+                    [
+                        *build_yt_dlp_base_cmd(),
+                        "-f",
+                        "bestaudio/best",
+                        "--no-playlist",
+                        "-o",
+                        raw_tpl,
+                        url,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if dl_proc.returncode != 0:
+                    raise RuntimeError(dl_proc.stderr.strip() or "Failed to download YouTube audio")
 
-            raw_files = [p for p in tdir.glob("raw.*") if p.is_file()]
-            if not raw_files:
-                raise RuntimeError("Downloaded audio file not found")
+                raw_files = [
+                    p
+                    for p in tdir.glob("raw.*")
+                    if p.is_file() and p.suffix.lower() not in {".part", ".ytdl"}
+                ]
+                if not raw_files:
+                    raise RuntimeError("Downloaded audio file not found")
 
-            ff_proc = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-i",
-                    str(raw_files[0]),
-                    "-ar",
-                    "48000",
-                    "-ac",
-                    "2",
-                    "-c:a",
-                    "pcm_s16le",
-                    str(wav_path),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            if ff_proc.returncode != 0:
-                raise RuntimeError(ff_proc.stderr.strip() or "ffmpeg conversion failed")
-            for rf in raw_files:
-                rf.unlink(missing_ok=True)
+                wav_tmp = tdir / "original.tmp.wav"
+                ff_proc = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(raw_files[0]),
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-c:a",
+                        "pcm_s16le",
+                        str(wav_tmp),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                if ff_proc.returncode != 0:
+                    wav_tmp.unlink(missing_ok=True)
+                    raise RuntimeError(ff_proc.stderr.strip() or "ffmpeg conversion failed")
+                wav_tmp.replace(wav_path)
+            finally:
+                for rf in tdir.glob("raw.*"):
+                    rf.unlink(missing_ok=True)
 
         video_ready = self._ensure_local_video(video_id, tdir)
         analysis = analyze_audio_file(wav_path)
@@ -331,12 +338,15 @@ class YouTubeService:
                     timeout=300,
                 )
                 if proc.returncode != 0:
-                    self._sep_errors[vid] = proc.stderr.strip() or "demucs failed"
+                    with self._sep_lock:
+                        self._sep_errors[vid] = proc.stderr.strip() or "demucs failed"
                     return
                 no_vocals = list(out_dir.rglob("no_vocals.wav"))
                 if not no_vocals:
-                    self._sep_errors[vid] = "Instrumental stem not produced"
+                    with self._sep_lock:
+                        self._sep_errors[vid] = "Instrumental stem not produced"
                     return
+                beat_tmp = tdir / "beat.tmp.wav"
                 subprocess.run(
                     [
                         "ffmpeg",
@@ -349,16 +359,18 @@ class YouTubeService:
                         "2",
                         "-c:a",
                         "pcm_s16le",
-                        str(beat_path),
+                        str(beat_tmp),
                     ],
                     capture_output=True,
                     text=True,
                     timeout=60,
                     check=True,
                 )
+                beat_tmp.replace(beat_path)
                 shutil.rmtree(out_dir, ignore_errors=True)
             except Exception as exc:  # pragma: no cover
-                self._sep_errors[vid] = str(exc)
+                with self._sep_lock:
+                    self._sep_errors[vid] = str(exc)
             finally:
                 with self._sep_lock:
                     self._in_flight_sep.discard(vid)

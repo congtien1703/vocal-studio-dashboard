@@ -30,7 +30,6 @@ class _HysteresisNoiseGate:
 
     def __init__(self, sample_rate: int = 48000) -> None:
         self._sr = sample_rate
-        self._env = 0.0
         self._gain = 0.0
         self._is_open = False
         self._hold_samples = 0
@@ -235,8 +234,8 @@ class _NeuralVoiceIsolator:
                 )
                 self._denoiser = sherpa_onnx.OnlineSpeechDenoiser(cfg)
                 self.available = True
-                # Pre-prime 512 samples (~10.6ms) for tight latency without FIFO underflow
-                self._push_fifo(np.zeros(512, dtype=np.float32))
+                # Pre-prime 1536 samples (32ms = 2 GTCRN frames @ 48kHz) to eliminate startup dropouts
+                self._push_fifo(np.zeros(1536, dtype=np.float32))
             except Exception:
                 self._denoiser = None
                 self.available = False
@@ -443,6 +442,7 @@ class VocalDspChain:
         self._echo_lpf = LowpassFilter(cutoff_frequency_hz=9500.0)
         self._echo_bus = Pedalboard([self._echo_delay, self._echo_hpf, self._echo_lpf])
         self._echo_level = 0.34
+        self._fade_echo_level = 0.34
 
         # 2. Reverb Bus (22ms Pre-Delay keeps dry lyrics crisp + warm band-limited Hall Reverb)
         self._rev_predelay = Delay(delay_seconds=0.022, feedback=0.0, mix=1.0)
@@ -455,6 +455,7 @@ class VocalDspChain:
             [self._rev_predelay, self._rev_hpf, self._reverb, self._rev_lpf]
         )
         self._reverb_level = 0.42
+        self._fade_rev_level = 0.42
 
         # Subtle stereo lushness for singing (auto-disabled when reverb_wet == 0)
         self._chorus = Chorus(rate_hz=0.75, depth=0.10, centre_delay_ms=7.0, feedback=0.0, mix=0.08)
@@ -509,6 +510,7 @@ class VocalDspChain:
             self._echo_delay.delay_seconds = delay_ms / 1000.0
             self._echo_delay.feedback = s.delay_feedback
             self._echo_level = s.delay_wet
+            self._fade_echo_level = s.delay_wet
 
         style_map = {
             "room": (0.42, 0.58, 0.85, 0.014),
@@ -527,6 +529,7 @@ class VocalDspChain:
             self._chorus.mix = 0.0
         else:
             self._reverb_level = s.reverb_wet
+            self._fade_rev_level = s.reverb_wet
             # Subtle lush stereo chorus only when singing with reverb
             self._chorus.mix = min(0.09, s.reverb_wet * 0.22)
 
@@ -543,28 +546,39 @@ class VocalDspChain:
             self._applied_version = ver
 
         hp = self._hpf_board(x, self.sample_rate, reset=False)
-        if cfg.tone.voice_only_filter and self._neural_isolator.available:
-            # Neural AI GTCRN isolates ONLY human voice (-43 dB non-voice noise, zero musical buzz!)
-            neural_strength = 1.0 if cfg.tone.noise_reduction >= 0.35 else float(cfg.tone.noise_reduction) / 0.35
+        use_neural = cfg.tone.voice_only_filter and self._neural_isolator.available
+        if use_neural:
+            # At >=35% noise reduction, output 100% pure GTCRN voice so raw room/broadband noise never bleeds back in
+            neural_strength = (
+                1.0
+                if cfg.tone.noise_reduction >= 0.35
+                else float(cfg.tone.noise_reduction) / 0.35
+            )
             denoised = self._neural_isolator.process(hp, neural_strength)
         else:
             denoised = self._denoiser.process(hp, cfg.tone.noise_reduction)
 
-        # Update rolling pitch ring once per block (reused by both Voice Isolator & Auto-Tune)
-        if n >= self._pitch_ring.size:
-            self._pitch_ring[:] = denoised[-self._pitch_ring.size :]
-        else:
-            self._pitch_ring[:-n] = self._pitch_ring[n:]
-            self._pitch_ring[-n:] = denoised
-
         at = cfg.auto_tune
         at_active = at.enabled and not talk_mode
-        need_pitch = at_active or cfg.tone.voice_only_filter
-        f0 = _detect_pitch_autocorr(self._pitch_ring, self.sample_rate) if need_pitch else 0.0
+        # Only run FFT pitch detection when Auto-Tune is ON or fallback WebRTC VAD needs harmonic check
+        need_pitch = at_active or (cfg.tone.voice_only_filter and not use_neural)
+        if need_pitch:
+            if n >= self._pitch_ring.size:
+                self._pitch_ring[:] = denoised[-self._pitch_ring.size :]
+            else:
+                self._pitch_ring[:-n] = self._pitch_ring[n:]
+                self._pitch_ring[-n:] = denoised
+            f0 = _detect_pitch_autocorr(self._pitch_ring, self.sample_rate)
+        else:
+            f0 = 0.0
 
-        isolated = self._voice_isolator.process(
-            denoised, cfg.tone.voice_only_filter, has_harmonic_pitch=(f0 > 0.0)
-        )
+        # Skip redundant WebRTC VAD when Neural GTCRN is already isolating speech
+        if cfg.tone.voice_only_filter and not use_neural:
+            isolated = self._voice_isolator.process(
+                denoised, True, has_harmonic_pitch=(f0 > 0.0)
+            )
+        else:
+            isolated = denoised
         gated = self._gate.process(isolated, cfg.tone.gate_threshold_db)
         pre = self._gain_board(gated, self.sample_rate, reset=False)
 
@@ -628,19 +642,29 @@ class VocalDspChain:
         if talk_mode:
             if self._fx_env > 0.002 and not self._was_talk_mode:
                 zeros = np.zeros_like(dry_stereo)
-                echo_tail = self._echo_bus(zeros, self.sample_rate, reset=False) * self._echo_level
-                rev_tail = self._reverb_bus(zeros, self.sample_rate, reset=False) * self._reverb_level
+                echo_tail = (
+                    self._echo_bus(zeros, self.sample_rate, reset=False) * self._fade_echo_level
+                    if self._fade_echo_level > 0.001
+                    else 0.0
+                )
+                rev_tail = (
+                    self._reverb_bus(zeros, self.sample_rate, reset=False) * self._fade_rev_level
+                    if self._fade_rev_level > 0.001
+                    else 0.0
+                )
                 spaced = dry_stereo + (echo_tail + rev_tail) * env_curve
             else:
                 if not self._was_talk_mode:
                     self._echo_bus.reset()
                     self._reverb_bus.reset()
+                    self._chorus_board.reset()
                     self._was_talk_mode = True
                 spaced = dry_stereo
         else:
             if self._was_talk_mode:
                 self._echo_bus.reset()
                 self._reverb_bus.reset()
+                self._chorus_board.reset()
                 self._was_talk_mode = False
             if self._echo_level > 0.001 or self._reverb_level > 0.001:
                 body = (

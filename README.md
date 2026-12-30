@@ -1,160 +1,196 @@
 <p align="center">
-  <img src="backend/static/icon.png" alt="Vocal Studio Console" width="110" />
+  <img src="backend/static/icon.png" alt="Vocal Studio Console Logo" width="112" />
 </p>
 
 <h1 align="center">Vocal Studio Console</h1>
 
 <p align="center">
-  <strong>Ứng dụng phòng thu giọng hát &amp; livestream native cho macOS (Apple Silicon &amp; Intel)</strong><br/>
-  Auto-Tune khóa Tone tự động theo nhạc YouTube · Lọc tạp âm chỉ giữ giọng người (WebRTC VAD + OLA STFT) · 5 chế độ chuyên biệt · Đẩy tiếng sạch sang OBS / TikTok Live
+  <strong>Open-Source Native macOS Vocal Studio · Real-Time Auto-Tune · AI Neural Voice Isolation (GTCRN) · YouTube Karaoke Mixer &amp; OBS Livestream Console</strong><br/>
+  <em>Phòng thu giọng hát, hát Karaoke Vang Số &amp; Livestream chuyên nghiệp chạy native trên macOS (Apple Silicon M1–M4 &amp; Intel)</em>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-12%2B%20(Apple%20Silicon%20%26%20Intel)-000000?logo=apple&logoColor=white" alt="macOS" />
-  <img src="https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white" alt="Python" />
-  <img src="https://img.shields.io/badge/UI-Native%20Cocoa%20WKWebView%20(Zero%20React)-F59E0B" alt="Native macOS" />
-  <img src="https://img.shields.io/badge/Tests-33%2F33%20Passing-10B981" alt="Tests" />
+  <a href="https://github.com/congtien1703/vocal-studio-dashboard/stargazers"><img src="https://img.shields.io/github/stars/congtien1703/vocal-studio-dashboard?style=flat-square&color=F59E0B" alt="GitHub Stars" /></a>
+  <a href="https://github.com/congtien1703/vocal-studio-dashboard/network/members"><img src="https://img.shields.io/github/forks/congtien1703/vocal-studio-dashboard?style=flat-square&color=10B981" alt="GitHub Forks" /></a>
+  <img src="https://img.shields.io/badge/macOS-12%2B%20(Apple%20Silicon%20%26%20Intel)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
+  <img src="https://img.shields.io/badge/AI%20Denoiser-sherpa--onnx%20GTCRN%20(-43dB)-6366F1?style=flat-square" alt="GTCRN Neural Voice Isolation" />
+  <img src="https://img.shields.io/badge/Audio-CoreAudio%20%2B%20Pedalboard%20AU%2FVST3-3B82F6?style=flat-square" alt="CoreAudio Pedalboard" />
+  <img src="https://img.shields.io/badge/UI-Native%20Cocoa%20WKWebView%20(Zero%20Electron)-14B8A6?style=flat-square" alt="Zero Electron" />
+  <img src="https://img.shields.io/badge/Tests-34%2F34%20Passing-10B981?style=flat-square" alt="Tests Passing" />
+</p>
+
+<p align="center">
+  <a href="#why-vocal-studio-console">Features</a> ·
+  <a href="#5-built-in-studio-presets">5 Studio Presets</a> ·
+  <a href="#quick-start-macos-apple-silicon--intel">Quick Start</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#tiếng-việt--hướng-dẫn-nhanh">Tiếng Việt</a> ·
+  <a href="#contributing--forking">Fork &amp; Customize</a>
 </p>
 
 ---
 
-## Tính năng nổi bật
+## Why Vocal Studio Console?
 
-- **App Native macOS (`Vocal Studio.app`):**
-  - Chạy trong cửa sổ Cocoa `WKWebView` độc lập, **không cần Node.js / React / trình duyệt ngoài**.
-  - Launcher biên dịch Mach-O native nhúng Python trực tiếp, ký kèm quyền `com.apple.security.device.audio-input` để macOS cấp quyền Micro chuẩn TCC.
-  - Tự động dò cổng trống (`8000–8019`), đóng cửa sổ là tự nhả micro và tắt gọn backend.
-- **YouTube Karaoke Deck đồng bộ thời gian thực:**
-  - Tìm kiếm bài hát trực tiếp hoặc dán link YouTube (`watch`, `youtu.be`, `shorts`, `live`).
-  - Tự động phân tích **BPM** và **Tone / Âm giai (Major / Minor)** bằng `numpy + scipy`, tự khóa **Auto-Tune** theo đúng tone bài hát và đồng bộ nhịp **Delay** theo BPM.
-  - Hiển thị khung video Karaoke đồng bộ nhịp ngay trong app (chỉ phát nhạc qua mixer CoreAudio, không dội 2 nguồn tiếng).
-  - Hỗ trợ nút **Tách giọng ca sĩ lấy Beat** (tùy chọn với `demucs`).
-- **Lọc tạp âm chỉ giữ giọng nói (AI Voice Isolation):**
-  - Kết hợp **WebRTC VAD (mức 3)** + kiểm tra hòa âm giọng hát + **50% Overlap-Add sqrt-Hann STFT Denoiser** (triệt tiếng quạt/máy lạnh không rè biên khung) + **Hysteresis Noise Gate (-55 dB)**.
-  - Chặn hoàn toàn tiếng gõ phím, chuột, quạt, xe cộ; chỉ mở mic khi có giọng người thật.
-  - Mặc định chế độ **`Chỉ thu giọng`** khi ghi âm WAV (có nút chuyển sang `Giọng + Nhạc` khi cần).
-- **Auto-Tune kép (Plugin phòng thu + Bộ tích hợp):**
-  - Hỗ trợ nạp trực tiếp plugin AU/VST3 miễn phí trên macOS (**Auburn Sounds Graillon Free**, **Melda MAutoPitch**) qua `pedalboard`.
-  - Tích hợp sẵn bộ chỉnh cao độ độ trễ thấp (`_DualTapPitchShifter`) chạy ngay không cần cài thêm.
-- **2 đường tiếng độc lập (Monitor & Livestream):**
-  - **Monitor (Tai nghe kiểm âm):** Có nút **Tắt Mic tai nghe** (tránh dội giọng khi dùng lỗ kiểm âm trực tiếp trên USB Mic như `AKG Ara`) và **Solo (S)** chỉ tác động tai nghe.
-  - **Stream Bus (`BlackHole 2ch`):** Xuất tiếng trộn sạch (Giọng + Nhạc) sang OBS / TikTok Live / YouTube Live, không lọt tiếng thông báo macOS.
+Turn any USB microphone on macOS into a **low-latency studio vocal chain, AI noise-cancelling livestream mixer, and YouTube karaoke booth** — with **zero Electron bloat**, **zero browser tabs**, and **zero paid plugins required**.
+
+- **Real-Time AI Neural Voice Isolation (`sherpa-onnx` GTCRN):** Embedded 535 KB streaming neural model (`gtcrn_simple.onnx`) removes **-43.3 dB** of fan noise, keyboard clicks, traffic, and background chatter in **~2.2 ms/block** while keeping natural human vocal timbre intact.
+- **Auto-Tune Synced to YouTube BPM & Musical Key:** Search YouTube or paste any link (`watch`, `youtu.be`, `shorts`, `live`). The built-in `numpy + scipy` analyzer detects **BPM** and **Key/Scale (Major/Minor)**, locks pitch correction to the song's key, and syncs Echo/Delay timing automatically.
+- **Parallel Karaoke "Vang Số" Vocal FX Chain:** True parallel stereo **BPM Echo** + **22 ms Pre-Delayed Hall/Plate Reverb** + subtle **Stereo Chorus** keeps your voice crisp and upfront while wrapping it in lush studio space — plus instant **Sing ↔ Talk (`T`)** transition with smooth tail fade-out.
+- **Native macOS AU / VST3 Plugin Host:** Load free macOS plugins like **Auburn Sounds Graillon Free** or **Melda MAutoPitch** directly via Spotify's `pedalboard`, or run the built-in zero-lookahead pitch shifter out of the box.
+- **Clean Local Karaoke Video Player:** Streams cached MP4 video directly inside the app with zero YouTube spinners, ads, or UI overlays, tightly synced to the CoreAudio playback clock.
+- **Dual-Bus Studio Mixer (Headphone Monitor + OBS / TikTok Livestream):** Decoupled CoreAudio `InputStream` + `OutputStream` architecture eliminates cross-device sample-rate crackle (e.g., 48 kHz USB Mic + 44.1 kHz Headphones) and routes a clean broadcast mix to **`BlackHole 2ch`** for **OBS Studio, TikTok Live, YouTube Live, and Zoom**.
+- **Native Cocoa `WKWebView` App (`Vocal Studio.app`):** Compiled Mach-O C launcher signed with `com.apple.security.device.audio-input` for proper macOS TCC microphone permissions. Pure HTML/CSS/JS frontend (no React, no Node runtime required to run the UI).
+- **Async WAV / MP3 Recorder:** Lock-free audio-thread recording defaults to **Vocal Only (`Chỉ thu giọng`)** or switches to **Vocal + Music** with one click, plus native macOS Finder reveal.
 
 ---
 
-## 5 Cấu hình chuyên biệt tích hợp sẵn
+## 5 Built-In Studio Presets
 
-Mỗi chế độ đều tự lưu lại các tinh chỉnh của bạn và có nút **`↺`** đưa về mặc định phòng thu bất cứ lúc nào:
+Every preset persists your custom tweaks automatically and can be reset to factory studio tuning anytime with **`↺`**:
 
-| Chế độ | Đối tượng / Mục đích | Auto-Tune | Reverb / Delay | Lọc tạp âm & EQ nổi bật |
-| :--- | :--- | :---: | :---: | :--- |
-| **Hát Live** | Hát karaoke / cover tại nhà | **ON** (khóa Tone, Retune 45%) | Plate 26% + Delay 1/8d | Gain `+4.5 dB`, Gate `-38 dB`, EQ thoáng sáng |
-| **Giảng Dạy (Thầy Cô)** | Dạy online, livestream đào tạo 1–3 tiếng | OFF | OFF (không vang) | Khử nhiễu `72%`, Mid `+2.5 dB` rõ chữ êm tai, Comp `60%`, tắt mic tai nghe |
-| **Bán Hàng (Chốt Đơn)** | Livestream bán hàng năng lượng cao | OFF | Room 6% (dày giọng) | Khử nhiễu `78%`, Gate `-32 dB` cắt ồn xung quanh, Comp `72%` chống vỡ khi hô to |
-| **Live Ca Nhạc** | Vừa giao lưu vừa hát trên OBS / TikTok | **ON** (phím `T` bật/tắt nhanh) | Room 18% + Delay 1/8 | Chuyển mượt `Sing ↔ Talk` không tiếng "tách", không dội tail cũ |
-| **Podcast / Thu Âm** | Thu podcast, voice-over, sách nói | OFF | OFF | Bass `+2.5 dB` trầm ấm phát thanh, HPF `80 Hz`, De-esser `50%`, chỉ thu giọng sạch |
+| Preset | Best For | AI Voice Isolation (GTCRN) | Auto-Tune | Vocal FX (Echo / Reverb) | Signature Tuning |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Hát Live (Karaoke)** | Home karaoke & vocal covers | **ON** | **ON** (Key-locked) | Parallel Hall + 1/8d Echo + Chorus | Crisp vocal presence, rich karaoke tail |
+| **Giảng Dạy (Teaching)** | Online classes, 1–3h webinars | **ON** | OFF | Dry (Zero echo) | Mid `+2.5 dB` vocal clarity, fatigue-free compression |
+| **Bán Hàng (Live Commerce)** | High-energy livestream selling | **ON** | OFF | Subtle Room 6% | Tight `-32 dB` gate, strong limiter prevents clipping when shouting |
+| **Live Ca Nhạc (Music Stream)** | Singing + chatting on OBS / TikTok | **ON** | **ON** (`T` toggles) | Room/Hall + 1/8 Echo | Click-free `Sing ↔ Talk` crossfade with clean reverb fade-out |
+| **Podcast / Voice-Over** | Podcasts, audiobooks, narration | **ON** | OFF | Dry (Zero echo) | Warm broadcast low-end (`+2.5 dB`), 80 Hz HPF, 50% de-esser |
 
 ---
 
-## Kiến trúc hệ thống
+## Architecture
 
 ```mermaid
 flowchart LR
-    MIC["Micro (CoreAudio / AKG Ara)"] --> DSP["Vocal DSP Chain\nHPF → OLA Denoiser → WebRTC VAD\n→ Gate → Auto-Tune/AU → EQ/Comp/Limiter\n→ BPM Delay & Reverb"]
-    YT["YouTube Search / Link\n(yt-dlp + ffmpeg + BPM/Key)"] --> PCM["In-Memory PCM Player\n+ Authoritative Clock"]
-    DSP --> MIX["Dual-Bus Studio Mixer"]
+    MIC["USB / CoreAudio Mic\n(48 kHz InputStream)"] --> RING["Lock-Free Stereo\nRingBuffer"]
+    RING --> DSP["Real-Time Vocal DSP Chain\nHPF → GTCRN Neural Voice Isolation\n→ Hysteresis Gate → Auto-Tune / AU-VST3\n→ EQ / De-Esser / Comp / Limiter\n→ Parallel Echo + Pre-Delay Reverb + Chorus"]
+    YT["YouTube Search / URL\n(yt-dlp + ffmpeg + BPM/Key + MP4)"] --> PCM["In-Memory PCM Player\n+ Authoritative Audio Clock"]
+    DSP --> MIX["Dual-Bus CoreAudio Mixer\n(Independent OutputStream)"]
     PCM --> MIX
-    MIX --> MON["Monitor Out\n(Tai nghe · Solo · Mute Mic)"]
-    MIX --> STR["Stream Out\n(BlackHole 2ch → OBS / TikTok)"]
-    DSP --> REC["Async WAV Recorder\n(Mặc định: Chỉ thu giọng)"]
+    MIX --> MON["Headphone Monitor Out\n(Mute Mic · Solo · Gain)"]
+    MIX --> STR["Livestream Bus\n(BlackHole 2ch → OBS / TikTok / Zoom)"]
+    DSP --> REC["Async Bounded-Queue\nWAV Recorder (Vocal Only)"]
     MIX -.-> REC
-    UI["Native Cocoa WKWebView\n(HTML/CSS/JS · 30fps WebSocket)"] <--> MIX
+    UI["Native Cocoa WKWebView\n(Pure HTML/CSS/JS · 30fps WS)"] <--> MIX
 ```
 
 ---
 
-## Cài đặt & Khởi chạy (Apple Silicon M1–M4 & Intel)
+## Quick Start (macOS Apple Silicon & Intel)
 
-### Yêu cầu môi trường
-- **macOS 12 trở lên** (hỗ trợ cả Apple Silicon và Intel)
-- **Python 3.11 hoặc 3.12**, **Xcode Command Line Tools (`clang`)**, **`ffmpeg`**, **`node`** (để `yt-dlp` giải mã YouTube)
+### Prerequisites
+- **macOS 12 Monterey or newer** (supports both **Apple Silicon M1/M2/M3/M4** and **Intel x86_64**)
+- **Python 3.11 or 3.12**, **Xcode Command Line Tools (`clang`)**, **`ffmpeg`**, and **`node`** (used by `yt-dlp` for YouTube signature decoding)
 
 ```bash
-# Cài các công cụ nền bằng Homebrew (nếu máy chưa có)
 brew install python@3.12 ffmpeg node
 ```
 
-### Cài đặt & mở app
+### Install & Launch in 1 Command
+
 ```bash
 git clone https://github.com/congtien1703/vocal-studio-dashboard.git
 cd vocal-studio-dashboard
 ./setup.sh
 ```
 
-Sau khi `./setup.sh` hoàn tất, mở Finder và bấm đúp **`Vocal Studio.app`** (hoặc chạy `./start.sh`).
+`./setup.sh` automatically detects your Mac architecture, creates `backend/.venv`, installs dependencies (`sherpa-onnx`, `pedalboard`, `sounddevice`, `fastapi`, `yt-dlp`), compiles the signed Mach-O launcher, builds **`Vocal Studio.app`**, and syncs it to **`/Applications/Vocal Studio.app`**.
 
-> **Lần mở đầu tiên:** Nhấn **Cho phép (Allow)** khi macOS hỏi quyền Micro. Nếu lỡ bấm Từ chối, vào *System Settings → Privacy & Security → Microphone* và bật **Vocal Studio**.
+Double-click **`Vocal Studio.app`** (or run `./start.sh`) and click **Allow** when macOS asks for Microphone access.
 
----
+### Optional Studio Upgrades
 
-## Tùy chọn nâng cao (Khuyên dùng)
-
-1. **Đưa tiếng sạch sang OBS / TikTok Live / Zoom (`BlackHole 2ch`):**
+1. **Stream Clean Audio to OBS / TikTok Live / Zoom (`BlackHole 2ch`):**
    ```bash
    brew install blackhole-2ch
    ```
-   Mở **⚙ Cài đặt** trong app → chọn **Đầu ra Livestream = `BlackHole 2ch`**. Trong OBS, thêm nguồn *Audio Input Capture* chọn `BlackHole 2ch`.
+   Open **⚙ Settings** inside the app → set **Livestream Output = `BlackHole 2ch`**. In OBS Studio, add an *Audio Input Capture* source pointing to `BlackHole 2ch`.
 
-2. **Dùng plugin Auto-Tune miễn phí chuẩn phòng thu:**
-   - Tải **Auburn Sounds Graillon Free** hoặc **Melda MAutoPitch** (bản macOS AU/VST3).
-   - Cài vào `/Library/Audio/Plug-Ins/Components/` hoặc `/Library/Audio/Plug-Ins/VST3/`.
-   - Bấm **Quét lại Plugin AU/VST3** trong **⚙ Cài đặt** và chọn ở khung Auto-Tune.
+2. **Use Free Pro Auto-Tune Plugins (AU / VST3):**
+   Install **Auburn Sounds Graillon Free** or **Melda MAutoPitch** into `/Library/Audio/Plug-Ins/Components/` or `/Library/Audio/Plug-Ins/VST3/`, click **Rescan Plugins** in Settings, and select it in the Auto-Tune panel.
 
-3. **Bật tách giọng ca sĩ lấy Beat từ MV gốc:**
+3. **AI Vocal Removal (Extract Karaoke Beat from Any Official MV):**
    ```bash
    backend/.venv/bin/pip install demucs
    ```
 
 ---
 
-## Phím tắt
+## Keyboard Shortcuts
 
-| Phím | Chức năng |
+| Shortcut | Action |
 | :---: | :--- |
-| `Space` | Phát / Tạm dừng nhạc YouTube |
-| `T` | Chuyển tức thì **Đang nói (Clean)** ↔ **Đang hát (FX)** khi Livestream |
-| `R` | Bắt đầu / Dừng thu âm |
+| `Space` | Play / Pause YouTube karaoke track |
+| `T` | Instant click-free toggle: **Talk (Clean Voice)** ↔ **Sing (Full Vocal FX)** |
+| `R` | Start / Stop recording |
 
 ---
 
-## Chạy kiểm thử
+## Tiếng Việt — Hướng dẫn nhanh
+
+**Vocal Studio Console** là phần mềm phòng thu, hát Karaoke Vang Số và Livestream chạy trực tiếp trên macOS (không cần trình duyệt, không nặng máy như Electron):
+
+- **AI lọc riêng giọng nói thời gian thực (`sherpa-onnx` GTCRN):** Loại bỏ hoàn toàn tiếng quạt, máy lạnh, tiếng gõ phím, tiếng xe cộ (`-43 dB`) mà vẫn giữ giọng người ấm, tự nhiên.
+- **Hát Karaoke YouTube mượt & giống Vang Số:** Tìm bài hát hoặc dán link trực tiếp, tự bắt **BPM + Tone nhạc**, chạy video sạch không hiện khung xoay/overlay, hiệu ứng **Echo + Reverb (Pre-delay 22ms) + Chorus** đánh song song cho giọng bay và nổi trên nền nhạc.
+- **5 cấu hình cài sẵn theo tình huống:** *Hát Live*, *Giảng Dạy (Thầy Cô)*, *Bán Hàng (Chốt Đơn)*, *Live Ca Nhạc*, và *Podcast / Thu Âm*.
+- **Thu âm 1 chạm:** Mặc định **Chỉ thu giọng sạch**, hỗ trợ mở thẳng file trong Finder.
 
 ```bash
-cd backend
-.venv/bin/pytest tests -v
+# Cài đặt và tự động đồng bộ vào /Applications/Vocal Studio.app
+git clone https://github.com/congtien1703/vocal-studio-dashboard.git
+cd vocal-studio-dashboard
+./setup.sh
 ```
 
-Log hoạt động của ứng dụng macOS được ghi tại `~/Library/Logs/VocalStudio.log`.
+> **Lưu ý lần mở đầu:** Nhấn **Cho phép (Allow)** khi macOS hỏi quyền Micro. Nếu lỡ từ chối, mở *System Settings → Privacy & Security → Microphone* và bật **Vocal Studio**. Log hệ thống lưu tại `~/Library/Logs/VocalStudio.log`.
 
 ---
 
-## Cấu trúc thư mục
+## Development & Testing
+
+```bash
+# Run full unit & integration test suite (DSP, CoreAudio mixer, FastAPI/WS security, YouTube analyzer)
+cd backend
+.venv/bin/pytest tests -v
+
+# Rebuild Vocal Studio.app and sync to /Applications/Vocal Studio.app
+cd ..
+./build_mac_app.sh
+```
+
+---
+
+## Project Structure
 
 ```text
 vocal-studio-dashboard/
-├── Vocal Studio.app/        # App macOS native (sinh ra bởi ./build_mac_app.sh)
-├── setup.sh                 # Tự động nhận diện máy Mac (ARM64/x86_64), cài venv & build app
-├── build_mac_app.sh         # Biên dịch launcher Mach-O, gắn AppIcon.icns & ký entitlements
-├── start.sh                 # Mở nhanh Vocal Studio.app
+├── Vocal Studio.app/        # Native macOS app bundle (synced to /Applications)
+├── setup.sh                 # Auto-detects Apple Silicon / Intel, installs venv & builds app
+├── build_mac_app.sh         # Compiles Mach-O C launcher, codesigns entitlements & syncs app
+├── start.sh                 # Quick-launches Vocal Studio.app
 ├── scripts/
-│   ├── launcher.c           # Native Mach-O launcher nhúng Python chuẩn TCC macOS
-│   └── generate_icon.py     # Render icon Retina AppIcon.icns bằng CoreGraphics
+│   ├── launcher.c           # Native Mach-O Python launcher for macOS TCC mic permissions
+│   └── generate_icon.py     # Renders Retina AppIcon.icns via macOS CoreGraphics
 ├── resources/
-│   ├── AppIcon.icns         # Icon Retina 16px–1024px
-│   └── entitlements.plist   # Quyền Micro cho macOS codesign
+│   ├── AppIcon.icns         # Retina macOS icon (16px–1024px)
+│   └── entitlements.plist   # Audio-input & JIT entitlements for codesign
 └── backend/
-    ├── native_app.py        # Cửa sổ Cocoa WKWebView + quản lý Uvicorn & AVFoundation
-    ├── static/              # Giao diện thuần HTML/CSS/JS (không cần React/Node)
-    ├── app/                 # CoreAudio engine, DSP chain, YouTube & BPM/Key analyzer, API
-    └── tests/               # 33 unit & integration tests (pytest)
+    ├── native_app.py        # Cocoa WKWebView window + Uvicorn + AVFoundation mic prompt
+    ├── models/              # Embedded GTCRN neural speech denoiser (gtcrn_simple.onnx)
+    ├── static/              # Zero-build HTML/CSS/JS studio console UI
+    ├── app/                 # CoreAudio engine, DSP chain, YouTube/BPM/Key service, FastAPI
+    └── tests/               # 34 pytest unit & integration tests
 ```
+
+---
+
+## Contributing & Forking
+
+Want to build your own vocal presets, add new DSP effects, or adapt this for Windows/Linux?
+
+1. **Fork** this repository and create your feature branch (`git checkout -b feat/my-vocal-preset`).
+2. Add or customize presets in `backend/app/presets.py` or DSP modules in `backend/app/dsp_chain.py`.
+3. Verify with `.venv/bin/pytest tests -v` and open a Pull Request!
+
+If this project saves you from buying expensive audio interfaces or paid plugins, consider giving it a **Star** so more creators, singers, and streamers can find it.
