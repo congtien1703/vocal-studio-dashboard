@@ -52,7 +52,7 @@ def _show_native_alert(message: str) -> None:
 
 
 def _request_macos_mic_permission() -> None:
-    """Trigger native macOS Microphone TCC prompt if not yet determined."""
+    """Trigger native macOS Microphone TCC prompt non-blocking once Cocoa RunLoop starts."""
     try:
         import AVFoundation  # type: ignore
 
@@ -61,16 +61,12 @@ def _request_macos_mic_permission() -> None:
         # 0 = NotDetermined, 1 = Restricted, 2 = Denied, 3 = Authorized
         logging.info("macOS Microphone TCC authorization status: %s", status)
         if status == 0:
-            done = threading.Event()
-
             def _cb(granted: bool) -> None:
                 logging.info("macOS Microphone TCC prompt result: granted=%s", granted)
-                done.set()
 
             AVFoundation.AVCaptureDevice.requestAccessForMediaType_completionHandler_(
                 media_type, _cb
             )
-            done.wait(timeout=15.0)
     except Exception as exc:
         logging.warning("Could not query AVFoundation mic status: %s", exc)
 

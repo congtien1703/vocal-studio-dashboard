@@ -45,4 +45,6 @@ else
 fi
 
 "$ROOT_DIR/build_mac_app.sh"
+echo "==> Pre-warming Python modules for instant launch..."
+(cd "$ROOT_DIR/backend" && .venv/bin/python -c "import app.main, webview, scipy.signal") >/dev/null 2>&1 || true
 echo "==> Setup hoàn tất! Bấm đúp 'Vocal Studio.app' hoặc chạy ./start.sh"

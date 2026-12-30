@@ -5,7 +5,6 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from scipy import signal
 
 from app.models import ScaleType
 from app.music_theory import NOTE_NAMES
@@ -30,6 +29,8 @@ class AnalysisResult:
 
 
 def _estimate_key_scale(mono: np.ndarray, sr: int) -> tuple[str, ScaleType]:
+    from scipy import signal
+
     nperseg = 4096
     if len(mono) < nperseg:
         mono = np.pad(mono, (0, nperseg - len(mono)))
@@ -74,6 +75,8 @@ def _estimate_key_scale(mono: np.ndarray, sr: int) -> tuple[str, ScaleType]:
 
 
 def _estimate_bpm(mono: np.ndarray, sr: int) -> float:
+    from scipy import signal
+
     nperseg = 1024
     hop = 512
     if len(mono) < nperseg * 4:
