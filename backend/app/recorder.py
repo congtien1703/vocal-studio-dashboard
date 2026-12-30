@@ -33,6 +33,7 @@ class AsyncAudioRecorder:
         self._current_path: Path | None = None
         self._frames_written = 0
         self._start_time = 0.0
+        self._last_error: str | None = None
 
     @property
     def is_recording(self) -> bool:
@@ -49,27 +50,36 @@ class AsyncAudioRecorder:
             return self._current_path
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         wav_path = self.recordings_dir / f"{prefix}_{ts}.wav"
+        suffix = 1
+        while wav_path.exists():
+            wav_path = self.recordings_dir / f"{prefix}_{ts}_{suffix}.wav"
+            suffix += 1
         self._current_path = wav_path
         self._export_mp3 = export_mp3
         self._frames_written = 0
+        self._last_error = None
         self._queue = queue.SimpleQueue()
         self._active = True
         self._start_time = time.monotonic()
 
         def _writer() -> None:
-            with sf.SoundFile(
-                str(wav_path),
-                mode="w",
-                samplerate=self.sample_rate,
-                channels=2,
-                subtype="PCM_16",
-            ) as out_file:
-                while True:
-                    block = self._queue.get()
-                    if block is None:
-                        break
-                    out_file.write(block)
-                    self._frames_written += int(block.shape[0])
+            try:
+                with sf.SoundFile(
+                    str(wav_path),
+                    mode="w",
+                    samplerate=self.sample_rate,
+                    channels=2,
+                    subtype="PCM_16",
+                ) as out_file:
+                    while True:
+                        block = self._queue.get()
+                        if block is None:
+                            break
+                        out_file.write(block)
+                        self._frames_written += int(block.shape[0])
+            except Exception as exc:
+                self._last_error = str(exc)
+                self._active = False
 
         self._thread = threading.Thread(target=_writer, daemon=True)
         self._thread.start()
@@ -157,6 +167,8 @@ class AsyncAudioRecorder:
     def delete_recording(self, filename: str) -> bool:
         safe = Path(filename).name
         target = self.recordings_dir / safe
+        if self._active and self._current_path and target.resolve() == self._current_path.resolve():
+            return False
         if target.exists() and target.is_file():
             target.unlink()
             return True

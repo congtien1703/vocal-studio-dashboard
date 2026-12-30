@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import math
+import subprocess
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -251,7 +252,7 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         return {"clock_sec": sec}
 
     @app.post("/api/record/start")
-    def record_start(req: RecordStartRequest):
+    def record_start(req: RecordStartRequest = Body(default_factory=RecordStartRequest)):
         path = engine.recorder.start(
             export_mp3=req.export_mp3, prefix=engine.active_mode
         )
@@ -272,6 +273,12 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
     def download_recording(filename: str):
         target = _safe_recording_path(filename)
         return FileResponse(str(target), filename=target.name)
+
+    @app.post("/api/recordings/{filename}/reveal")
+    def reveal_recording_in_finder(filename: str):
+        target = _safe_recording_path(filename)
+        subprocess.Popen(["open", "-R", str(target)])
+        return {"revealed": target.name}
 
     @app.delete("/api/recordings/{filename}")
     def delete_recording(filename: str):

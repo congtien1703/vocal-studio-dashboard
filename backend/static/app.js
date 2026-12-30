@@ -17,6 +17,8 @@ let lastVideoId = null;
 let lastIsPlaying = null;
 let lastResyncMs = 0;
 let sepPollTimer = null;
+let recordBusy = false;
+let isRecordingLocal = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -335,8 +337,9 @@ function renderTelemetry() {
   if (document.activeElement !== seek) seek.value = telemetry.clock_sec;
 
   const recBtn = $("btn-record");
-  if (telemetry.is_recording) {
-    recBtn.textContent = `■ ${fmtSec(telemetry.record_sec)}`;
+  isRecordingLocal = Boolean(telemetry.is_recording);
+  if (isRecordingLocal) {
+    recBtn.textContent = `■ Dừng (${fmtSec(telemetry.record_sec)})`;
     recBtn.className = "btn recording";
   } else {
     recBtn.textContent = "● Thu âm";
@@ -508,6 +511,10 @@ async function openRecordingsDrawer() {
     const btns = document.createElement("div");
     btns.className = "row-inline";
     const fileUrl = `/api/recordings/${encodeURIComponent(r.filename)}`;
+    const finderBtn = document.createElement("button");
+    finderBtn.className = "btn sm amber-soft";
+    finderBtn.textContent = "Mở Finder";
+    finderBtn.onclick = () => fetch(`${fileUrl}/reveal`, { method: "POST" });
     const dl = document.createElement("a");
     dl.className = "btn sm";
     dl.href = fileUrl;
@@ -520,7 +527,7 @@ async function openRecordingsDrawer() {
       const dr = await fetch(fileUrl, { method: "DELETE" });
       if (dr.ok) openRecordingsDrawer();
     };
-    btns.append(dl, del);
+    btns.append(finderBtn, dl, del);
     top.append(meta, btns);
 
     const audio = document.createElement("audio");
@@ -640,15 +647,42 @@ function wireUI() {
     renderState();
   };
   $("btn-record").onclick = async () => {
-    if (telemetry.is_recording) {
-      await fetch("/api/record/stop", { method: "POST" });
-      openRecordingsDrawer();
-    } else {
-      await fetch("/api/record/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ export_mp3: false }),
-      });
+    if (recordBusy) return;
+    recordBusy = true;
+    const recBtn = $("btn-record");
+    try {
+      if (isRecordingLocal || telemetry.is_recording) {
+        const res = await fetch("/api/record/stop", { method: "POST" });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || "Không thể dừng thu âm");
+        }
+        isRecordingLocal = false;
+        telemetry.is_recording = false;
+        recBtn.textContent = "● Thu âm";
+        recBtn.className = "btn";
+        await openRecordingsDrawer();
+      } else {
+        const res = await fetch("/api/record/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ export_mp3: false }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || "Không thể bắt đầu thu âm");
+        }
+        isRecordingLocal = true;
+        telemetry.is_recording = true;
+        recBtn.textContent = "■ Dừng (0:00)";
+        recBtn.className = "btn recording";
+      }
+    } catch (e) {
+      const warn = $("routing-warning");
+      warn.textContent = `Lỗi thu âm: ${e.message}`;
+      warn.classList.remove("hidden");
+    } finally {
+      recordBusy = false;
     }
   };
   $("btn-files").onclick = openRecordingsDrawer;
