@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 from pedalboard import (
+    Chorus,
     Compressor,
     Delay,
     Gain,
@@ -12,6 +13,7 @@ from pedalboard import (
     HighpassFilter,
     Limiter,
     LowShelfFilter,
+    LowpassFilter,
     PeakFilter,
     Pedalboard,
     Reverb,
@@ -414,15 +416,17 @@ class VocalDspChain:
         self._external_plugin_path: str | None = None
 
         self._eq_low = LowShelfFilter(cutoff_frequency_hz=140.0, gain_db=0.0)
-        self._eq_mid = PeakFilter(cutoff_frequency_hz=2600.0, gain_db=1.5, q=1.1)
-        self._eq_high = HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.0)
+        self._eq_mud = PeakFilter(cutoff_frequency_hz=380.0, gain_db=-2.0, q=1.2)
+        self._eq_mid = PeakFilter(cutoff_frequency_hz=2500.0, gain_db=2.0, q=1.1)
+        self._eq_high = HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.5)
         self._deesser = PeakFilter(cutoff_frequency_hz=6800.0, gain_db=-1.5, q=2.5)
-        self._comp = Compressor(threshold_db=-18.0, ratio=3.5, attack_ms=6.0, release_ms=75.0)
+        self._comp = Compressor(threshold_db=-18.0, ratio=3.0, attack_ms=8.0, release_ms=80.0)
         self._makeup_gain = Gain(gain_db=3.5)
         self._limiter = Limiter(threshold_db=-2.0, release_ms=80.0)
         self._tone_board = Pedalboard(
             [
                 self._eq_low,
+                self._eq_mud,
                 self._eq_mid,
                 self._eq_high,
                 self._deesser,
@@ -432,9 +436,29 @@ class VocalDspChain:
             ]
         )
 
-        self._delay = Delay(delay_seconds=0.375, feedback=0.25, mix=0.14)
-        self._reverb = Reverb(room_size=0.55, damping=0.45, wet_level=0.28, dry_level=0.85, width=0.9)
-        self._space_board = Pedalboard([self._delay, self._reverb])
+        # True Vang So Karaoke Parallel FX Buses:
+        # 1. Echo Bus (warm band-limited stereo repeat delay, 220ms default or BPM-synced)
+        self._echo_delay = Delay(delay_seconds=0.220, feedback=0.45, mix=1.0)
+        self._echo_hpf = HighpassFilter(cutoff_frequency_hz=120.0)
+        self._echo_lpf = LowpassFilter(cutoff_frequency_hz=9500.0)
+        self._echo_bus = Pedalboard([self._echo_delay, self._echo_hpf, self._echo_lpf])
+        self._echo_level = 0.34
+
+        # 2. Reverb Bus (22ms Pre-Delay keeps dry lyrics crisp + warm band-limited Hall Reverb)
+        self._rev_predelay = Delay(delay_seconds=0.022, feedback=0.0, mix=1.0)
+        self._rev_hpf = HighpassFilter(cutoff_frequency_hz=140.0)
+        self._reverb = Reverb(
+            room_size=0.76, damping=0.52, wet_level=1.0, dry_level=0.0, width=1.0
+        )
+        self._rev_lpf = LowpassFilter(cutoff_frequency_hz=11000.0)
+        self._reverb_bus = Pedalboard(
+            [self._rev_predelay, self._rev_hpf, self._reverb, self._rev_lpf]
+        )
+        self._reverb_level = 0.42
+
+        # Subtle stereo lushness for singing (auto-disabled when reverb_wet == 0)
+        self._chorus = Chorus(rate_hz=0.75, depth=0.10, centre_delay_ms=7.0, feedback=0.0, mix=0.08)
+        self._chorus_board = Pedalboard([self._chorus])
 
         self._apply_params(self._snapshot[0], self._snapshot[1], self._snapshot[2])
 
@@ -480,27 +504,31 @@ class VocalDspChain:
 
         delay_ms = bpm_to_delay_ms(bpm, s.delay_division)
         if talk_mode or delay_ms <= 0.0 or s.delay_wet <= 0.0:
-            self._delay.mix = 0.0
+            self._echo_level = 0.0
         else:
-            self._delay.delay_seconds = delay_ms / 1000.0
-            self._delay.feedback = s.delay_feedback
-            self._delay.mix = s.delay_wet
+            self._echo_delay.delay_seconds = delay_ms / 1000.0
+            self._echo_delay.feedback = s.delay_feedback
+            self._echo_level = s.delay_wet
 
         style_map = {
-            "room": (0.35, 0.60, 0.75),
-            "plate": (0.58, 0.35, 0.95),
-            "hall": (0.82, 0.45, 1.0),
+            "room": (0.42, 0.58, 0.85, 0.014),
+            "plate": (0.64, 0.42, 0.95, 0.018),
+            "hall": (0.82, 0.52, 1.0, 0.024),
         }
-        base_size, damping, width = style_map.get(s.reverb_style, (0.55, 0.45, 0.9))
-        self._reverb.room_size = max(0.05, min(0.98, base_size * 0.5 + s.reverb_decay * 0.5))
+        base_size, damping, width, predelay_s = style_map.get(
+            s.reverb_style, (0.76, 0.52, 1.0, 0.022)
+        )
+        self._rev_predelay.delay_seconds = predelay_s
+        self._reverb.room_size = max(0.05, min(0.98, base_size * 0.55 + s.reverb_decay * 0.45))
         self._reverb.damping = damping
         self._reverb.width = width
-        if talk_mode:
-            self._reverb.wet_level = 0.0
-            self._reverb.dry_level = 1.0
+        if talk_mode or s.reverb_wet <= 0.0:
+            self._reverb_level = 0.0
+            self._chorus.mix = 0.0
         else:
-            self._reverb.wet_level = s.reverb_wet
-            self._reverb.dry_level = max(0.5, 1.0 - s.reverb_wet * 0.35)
+            self._reverb_level = s.reverb_wet
+            # Subtle lush stereo chorus only when singing with reverb
+            self._chorus.mix = min(0.09, s.reverb_wet * 0.22)
 
     def process_block(self, mono_in: np.ndarray) -> tuple[np.ndarray, PitchTelemetry]:
         x = np.asarray(mono_in, dtype=np.float32).reshape(-1)
@@ -599,22 +627,40 @@ class VocalDspChain:
 
         if talk_mode:
             if self._fx_env > 0.002 and not self._was_talk_mode:
-                # Smooth fade-out of existing reverb/delay tail without feeding new speech
-                wet_spaced = self._space_board(
-                    np.zeros_like(dry_stereo), self.sample_rate, reset=False
-                )
-                spaced = dry_stereo * (1.0 - env_curve) + wet_spaced * env_curve
+                zeros = np.zeros_like(dry_stereo)
+                echo_tail = self._echo_bus(zeros, self.sample_rate, reset=False) * self._echo_level
+                rev_tail = self._reverb_bus(zeros, self.sample_rate, reset=False) * self._reverb_level
+                spaced = dry_stereo + (echo_tail + rev_tail) * env_curve
             else:
                 if not self._was_talk_mode:
-                    self._space_board.reset()
+                    self._echo_bus.reset()
+                    self._reverb_bus.reset()
                     self._was_talk_mode = True
                 spaced = dry_stereo
         else:
             if self._was_talk_mode:
-                self._space_board.reset()
+                self._echo_bus.reset()
+                self._reverb_bus.reset()
                 self._was_talk_mode = False
-            wet_spaced = self._space_board(dry_stereo, self.sample_rate, reset=False)
-            spaced = dry_stereo * (1.0 - env_curve) + wet_spaced * env_curve
+            if self._echo_level > 0.001 or self._reverb_level > 0.001:
+                body = (
+                    self._chorus_board(dry_stereo, self.sample_rate, reset=False)
+                    if self._chorus.mix > 0.005
+                    else dry_stereo
+                )
+                echo_wet = (
+                    self._echo_bus(dry_stereo, self.sample_rate, reset=False) * self._echo_level
+                    if self._echo_level > 0.001
+                    else 0.0
+                )
+                rev_wet = (
+                    self._reverb_bus(dry_stereo, self.sample_rate, reset=False) * self._reverb_level
+                    if self._reverb_level > 0.001
+                    else 0.0
+                )
+                spaced = body + (echo_wet + rev_wet) * env_curve
+            else:
+                spaced = dry_stereo
 
         out = np.nan_to_num(spaced.T, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
         return out, pitch_tel

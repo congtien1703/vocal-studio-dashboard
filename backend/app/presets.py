@@ -16,8 +16,8 @@ from app.models import (
 MODE_METADATA: list[dict[str, str]] = [
     {
         "id": "hat_live",
-        "label": "Hát Live",
-        "desc": "Auto-Tune khóa tone + Reverb Plate & Delay nhịp BPM",
+        "label": "Hát Karaoke",
+        "desc": "Chuẩn vang số X5/JBL: Echo nhại mượt + Hall Reverb bay bổng 48kHz",
     },
     {
         "id": "livestream_giao_vien",
@@ -45,32 +45,32 @@ MODE_METADATA: list[dict[str, str]] = [
 def default_mode_config(mode: ModeName) -> ModeConfig:
     if mode == "hat_live":
         return ModeConfig(
-            auto_tune=AutoTuneParams(enabled=True, retune_speed=0.45, humanize=0.45),
+            auto_tune=AutoTuneParams(enabled=True, retune_speed=0.28, humanize=0.68),
             space=SpaceParams(
-                reverb_style="plate",
-                reverb_wet=0.26,
-                reverb_decay=0.56,
-                delay_division="1/8d",
-                delay_wet=0.12,
-                delay_feedback=0.22,
+                reverb_style="hall",
+                reverb_wet=0.42,
+                reverb_decay=0.72,
+                delay_division="1/8",
+                delay_wet=0.34,
+                delay_feedback=0.46,
             ),
             tone=ToneParams(
-                input_gain_db=4.5,
-                highpass_hz=100.0,
-                gate_threshold_db=-38.0,
-                noise_reduction=0.45,
-                voice_only_filter=True,
-                eq_low_db=-1.0,
-                eq_mid_db=1.5,
-                eq_high_db=2.0,
-                compressor_amount=0.45,
-                deesser_amount=0.35,
+                input_gain_db=5.5,
+                highpass_hz=85.0,
+                gate_threshold_db=-35.0,
+                noise_reduction=0.25,
+                voice_only_filter=False,
+                eq_low_db=1.5,
+                eq_mid_db=2.0,
+                eq_high_db=3.0,
+                compressor_amount=0.42,
+                deesser_amount=0.30,
             ),
             mixer=MixerParams(
-                vocal_volume=0.95,
-                music_volume=0.55,
-                master_volume=0.90,
-                record_source="vocal_only",
+                vocal_volume=1.0,
+                music_volume=0.50,
+                master_volume=0.92,
+                record_source="master_mix",
             ),
         )
     if mode == "livestream_giao_vien":
@@ -137,32 +137,32 @@ def default_mode_config(mode: ModeName) -> ModeConfig:
         )
     if mode == "livestream_ca_nhac":
         return ModeConfig(
-            auto_tune=AutoTuneParams(enabled=True, retune_speed=0.40, humanize=0.50),
+            auto_tune=AutoTuneParams(enabled=True, retune_speed=0.28, humanize=0.68),
             space=SpaceParams(
-                reverb_style="room",
-                reverb_wet=0.18,
-                reverb_decay=0.45,
+                reverb_style="hall",
+                reverb_wet=0.34,
+                reverb_decay=0.64,
                 delay_division="1/8",
-                delay_wet=0.08,
-                delay_feedback=0.18,
+                delay_wet=0.24,
+                delay_feedback=0.38,
             ),
             tone=ToneParams(
                 input_gain_db=5.5,
-                highpass_hz=100.0,
-                gate_threshold_db=-36.0,
-                noise_reduction=0.55,
-                voice_only_filter=True,
-                eq_low_db=0.5,
+                highpass_hz=90.0,
+                gate_threshold_db=-42.0,
+                noise_reduction=0.30,
+                voice_only_filter=False,
+                eq_low_db=1.0,
                 eq_mid_db=2.0,
-                eq_high_db=1.5,
-                compressor_amount=0.55,
+                eq_high_db=2.5,
+                compressor_amount=0.48,
                 deesser_amount=0.35,
             ),
             mixer=MixerParams(
-                vocal_volume=0.95,
+                vocal_volume=1.0,
                 music_volume=0.48,
-                master_volume=0.90,
-                record_source="vocal_only",
+                master_volume=0.92,
+                record_source="master_mix",
             ),
         )
     return ModeConfig(

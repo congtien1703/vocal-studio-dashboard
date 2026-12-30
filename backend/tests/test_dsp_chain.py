@@ -128,6 +128,9 @@ def test_neural_gtcrn_isolator_suppresses_loud_noise_in_realtime():
     iso = _NeuralVoiceIsolator(sample_rate=48000)
     assert iso.available is True
     rng = np.random.default_rng(7)
+    # Warmup 2 blocks (ONNX resampler init), then measure steady-state speed
+    for _ in range(2):
+        iso.process(rng.normal(0.0, 0.06, 512).astype(np.float32), strength=1.0)
     outs = []
     t0 = time.perf_counter()
     for _ in range(25):
