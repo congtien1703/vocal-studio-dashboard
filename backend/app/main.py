@@ -84,6 +84,13 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
 
     app = FastAPI(title="Vocal Studio Dashboard API", lifespan=lifespan)
 
+    @app.middleware("http")
+    async def no_cache_ui(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        return response
+
     def _safe_recording_path(filename: str) -> Path:
         base = engine.recorder.recordings_dir.resolve()
         candidate = base / Path(filename).name

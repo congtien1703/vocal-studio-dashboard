@@ -87,4 +87,10 @@ codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
 codesign --verify --verbose=2 "$APP_BUNDLE"
 
 touch "$APP_BUNDLE"
+if [ -d "/Applications/Vocal Studio.app" ]; then
+  echo "==> Syncing updated bundle to /Applications/Vocal Studio.app..."
+  ditto "$APP_BUNDLE" "/Applications/Vocal Studio.app"
+  codesign --verify --verbose=2 "/Applications/Vocal Studio.app"
+  touch "/Applications/Vocal Studio.app"
+fi
 echo "==> Done! Vocal Studio.app is signed with com.apple.security.device.audio-input."
