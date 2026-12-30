@@ -19,6 +19,27 @@ let lastResyncMs = 0;
 let sepPollTimer = null;
 let recordBusy = false;
 let isRecordingLocal = false;
+const domCache = {};
+
+function setTextIfChanged(el, key, text) {
+  if (domCache[key] !== text) {
+    domCache[key] = text;
+    el.textContent = text;
+  }
+}
+
+function setClassIfChanged(el, key, cls) {
+  if (domCache[key] !== cls) {
+    domCache[key] = cls;
+    el.className = cls;
+  }
+}
+
+function showBannerError(msg) {
+  const warn = $("routing-warning");
+  warn.textContent = msg;
+  warn.classList.remove("hidden");
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -324,26 +345,37 @@ function renderTelemetry() {
   setVu("vu-master", telemetry.master_vu, mixer?.master_muted);
 
   const p = telemetry.pitch || {};
-  $("pitch-in").textContent = p.bypassed ? "--" : (p.input_note || "--");
-  $("pitch-out").textContent = p.bypassed ? "--" : (p.target_note || "--");
-  $("pitch-cents").textContent = p.bypassed || !p.detected_hz ? "0 c" : `${p.cents_error > 0 ? "+" : ""}${p.cents_error} c`;
+  setTextIfChanged($("pitch-in"), "pitchIn", p.bypassed ? "--" : (p.input_note || "--"));
+  setTextIfChanged($("pitch-out"), "pitchOut", p.bypassed ? "--" : (p.target_note || "--"));
+  setTextIfChanged(
+    $("pitch-cents"),
+    "pitchCents",
+    p.bypassed || !p.detected_hz ? "0 c" : `${p.cents_error > 0 ? "+" : ""}${p.cents_error} c`
+  );
 
-  $("btn-play").textContent = telemetry.is_playing ? "❚❚" : "▶";
-  $("clock-cur").textContent = fmtSec(telemetry.clock_sec);
+  // Only mutate button DOM when state actually changes (prevents WKWebView/Safari click swallowing!)
+  setTextIfChanged($("btn-play"), "playTxt", telemetry.is_playing ? "❚❚" : "▶");
+  setTextIfChanged($("clock-cur"), "clockCur", fmtSec(telemetry.clock_sec));
   const dur = telemetry.duration_sec || studioState?.track?.duration_sec || 0;
-  $("clock-dur").textContent = fmtSec(dur);
+  setTextIfChanged($("clock-dur"), "clockDur", fmtSec(dur));
   const seek = $("seek-slider");
-  seek.max = Math.max(1, dur);
+  const maxDur = Math.max(1, dur);
+  if (domCache.seekMax !== maxDur) {
+    domCache.seekMax = maxDur;
+    seek.max = maxDur;
+  }
   if (document.activeElement !== seek) seek.value = telemetry.clock_sec;
 
-  const recBtn = $("btn-record");
-  isRecordingLocal = Boolean(telemetry.is_recording);
-  if (isRecordingLocal) {
-    recBtn.textContent = `■ Dừng (${fmtSec(telemetry.record_sec)})`;
-    recBtn.className = "btn recording";
-  } else {
-    recBtn.textContent = "● Thu âm";
-    recBtn.className = "btn";
+  if (!recordBusy) {
+    const recBtn = $("btn-record");
+    isRecordingLocal = Boolean(telemetry.is_recording);
+    if (isRecordingLocal) {
+      setTextIfChanged(recBtn, "recTxt", `■ Dừng (${fmtSec(telemetry.record_sec)})`);
+      setClassIfChanged(recBtn, "recCls", "btn recording");
+    } else {
+      setTextIfChanged(recBtn, "recTxt", "● Thu âm");
+      setClassIfChanged(recBtn, "recCls", "btn");
+    }
   }
 
   // Sync YouTube IFrame cleanly only after player is ready
@@ -610,6 +642,7 @@ function wireUI() {
   };
 
   $("bpm-input").oninput = (e) => {
+    if (!studioState) return;
     const v = Number(e.target.value);
     if (e.target.value.trim() !== "" && Number.isFinite(v) && v >= 40 && v <= 240) {
       studioState.bpm_override = v;
@@ -618,11 +651,13 @@ function wireUI() {
     }
   };
   $("key-select").onchange = (e) => {
+    if (!studioState) return;
     studioState.config.auto_tune.key = e.target.value;
     sendPatch({ auto_tune: { key: e.target.value } });
     renderState();
   };
   $("scale-select").onchange = (e) => {
+    if (!studioState) return;
     studioState.config.auto_tune.scale = e.target.value;
     sendPatch({ auto_tune: { scale: e.target.value } });
     renderState();
@@ -630,17 +665,20 @@ function wireUI() {
 
   // Topbar actions
   $("btn-talk").onclick = () => {
+    if (!studioState) return;
     studioState.talk_mode = !studioState.talk_mode;
     sendPatch({ talk_mode: studioState.talk_mode });
     renderState();
   };
   $("btn-mon-mic").onclick = () => {
+    if (!studioState) return;
     const next = !studioState.config.mixer.mute_mic_in_monitor;
     studioState.config.mixer.mute_mic_in_monitor = next;
     sendPatch({ mixer: { mute_mic_in_monitor: next } });
     renderState();
   };
   $("btn-rec-src").onclick = () => {
+    if (!studioState) return;
     const next = studioState.config.mixer.record_source === "vocal_only" ? "master_mix" : "vocal_only";
     studioState.config.mixer.record_source = next;
     sendPatch({ mixer: { record_source: next } });
@@ -652,6 +690,7 @@ function wireUI() {
     const recBtn = $("btn-record");
     try {
       if (isRecordingLocal || telemetry.is_recording) {
+        setTextIfChanged(recBtn, "recTxt", "Đang lưu...");
         const res = await fetch("/api/record/stop", { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -659,8 +698,8 @@ function wireUI() {
         }
         isRecordingLocal = false;
         telemetry.is_recording = false;
-        recBtn.textContent = "● Thu âm";
-        recBtn.className = "btn";
+        setTextIfChanged(recBtn, "recTxt", "● Thu âm");
+        setClassIfChanged(recBtn, "recCls", "btn");
         await openRecordingsDrawer();
       } else {
         const res = await fetch("/api/record/start", {
@@ -674,24 +713,24 @@ function wireUI() {
         }
         isRecordingLocal = true;
         telemetry.is_recording = true;
-        recBtn.textContent = "■ Dừng (0:00)";
-        recBtn.className = "btn recording";
+        setTextIfChanged(recBtn, "recTxt", "■ Dừng (0:00)");
+        setClassIfChanged(recBtn, "recCls", "btn recording");
       }
     } catch (e) {
-      const warn = $("routing-warning");
-      warn.textContent = `Lỗi thu âm: ${e.message}`;
-      warn.classList.remove("hidden");
+      showBannerError(`Lỗi thu âm: ${e.message}`);
     } finally {
       recordBusy = false;
     }
   };
   $("btn-files").onclick = openRecordingsDrawer;
   $("close-files").onclick = () => $("drawer-files").classList.add("hidden");
+  $("drawer-files").onclick = (e) => { if (e.target === $("drawer-files")) $("drawer-files").classList.add("hidden"); };
   $("btn-devices").onclick = openDevicesModal;
   $("close-devices").onclick = () => $("modal-devices").classList.add("hidden");
+  $("modal-devices").onclick = (e) => { if (e.target === $("modal-devices")) $("modal-devices").classList.add("hidden"); };
   $("rescan-plugins").onclick = loadPlugins;
   $("save-devices").onclick = async () => {
-    await fetch("/api/routing", {
+    const res = await fetch("/api/routing", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -701,6 +740,10 @@ function wireUI() {
         blocksize: Number($("dev-blocksize").value) || 512,
       }),
     });
+    if (!res.ok) {
+      showBannerError("Không thể áp dụng thiết bị âm thanh.");
+      return;
+    }
     $("modal-devices").classList.add("hidden");
     refreshState();
   };
@@ -716,14 +759,15 @@ function wireUI() {
   bindSlider("fader-music", (v) => { studioState.config.mixer.music_volume = v; $("val-music").textContent = `${Math.round(v * 100)}%`; sendPatch({ mixer: { music_volume: v } }); });
   bindSlider("fader-master", (v) => { studioState.config.mixer.master_volume = v; $("val-master").textContent = `${Math.round(v * 100)}%`; sendPatch({ mixer: { master_volume: v } }); });
 
-  $("mute-vocal").onclick = () => { const m = !studioState.config.mixer.vocal_muted; studioState.config.mixer.vocal_muted = m; sendPatch({ mixer: { vocal_muted: m } }); renderState(); };
-  $("mute-music").onclick = () => { const m = !studioState.config.mixer.music_muted; studioState.config.mixer.music_muted = m; sendPatch({ mixer: { music_muted: m } }); renderState(); };
-  $("mute-master").onclick = () => { const m = !studioState.config.mixer.master_muted; studioState.config.mixer.master_muted = m; sendPatch({ mixer: { master_muted: m } }); renderState(); };
-  $("solo-vocal").onclick = () => { const s = studioState.config.mixer.solo_channel === "vocal" ? "none" : "vocal"; studioState.config.mixer.solo_channel = s; sendPatch({ mixer: { solo_channel: s } }); renderState(); };
-  $("solo-music").onclick = () => { const s = studioState.config.mixer.solo_channel === "music" ? "none" : "music"; studioState.config.mixer.solo_channel = s; sendPatch({ mixer: { solo_channel: s } }); renderState(); };
+  $("mute-vocal").onclick = () => { if (!studioState) return; const m = !studioState.config.mixer.vocal_muted; studioState.config.mixer.vocal_muted = m; sendPatch({ mixer: { vocal_muted: m } }); renderState(); };
+  $("mute-music").onclick = () => { if (!studioState) return; const m = !studioState.config.mixer.music_muted; studioState.config.mixer.music_muted = m; sendPatch({ mixer: { music_muted: m } }); renderState(); };
+  $("mute-master").onclick = () => { if (!studioState) return; const m = !studioState.config.mixer.master_muted; studioState.config.mixer.master_muted = m; sendPatch({ mixer: { master_muted: m } }); renderState(); };
+  $("solo-vocal").onclick = () => { if (!studioState) return; const s = studioState.config.mixer.solo_channel === "vocal" ? "none" : "vocal"; studioState.config.mixer.solo_channel = s; sendPatch({ mixer: { solo_channel: s } }); renderState(); };
+  $("solo-music").onclick = () => { if (!studioState) return; const s = studioState.config.mixer.solo_channel === "music" ? "none" : "music"; studioState.config.mixer.solo_channel = s; sendPatch({ mixer: { solo_channel: s } }); renderState(); };
 
   // Voice isolation & Tone sliders
   $("btn-voice-only").onclick = () => {
+    if (!studioState) return;
     const next = !(studioState.config.tone.voice_only_filter !== false);
     studioState.config.tone.voice_only_filter = next;
     sendPatch({ tone: { voice_only_filter: next } });
@@ -739,6 +783,7 @@ function wireUI() {
 
   // Auto-Tune
   $("btn-autotune").onclick = () => {
+    if (!studioState) return;
     const next = !studioState.config.auto_tune.enabled;
     studioState.config.auto_tune.enabled = next;
     sendPatch({ auto_tune: { enabled: next } });
@@ -763,10 +808,10 @@ function wireUI() {
 
   // Space
   document.querySelectorAll("#reverb-styles .seg-btn").forEach((b) => {
-    b.onclick = () => { studioState.config.space.reverb_style = b.dataset.style; sendPatch({ space: { reverb_style: b.dataset.style } }); renderState(); };
+    b.onclick = () => { if (!studioState) return; studioState.config.space.reverb_style = b.dataset.style; sendPatch({ space: { reverb_style: b.dataset.style } }); renderState(); };
   });
   document.querySelectorAll("#delay-divs .seg-btn").forEach((b) => {
-    b.onclick = () => { studioState.config.space.delay_division = b.dataset.div; sendPatch({ space: { delay_division: b.dataset.div } }); renderState(); };
+    b.onclick = () => { if (!studioState) return; studioState.config.space.delay_division = b.dataset.div; sendPatch({ space: { delay_division: b.dataset.div } }); renderState(); };
   });
   bindSlider("sl-rev-wet", (v) => { studioState.config.space.reverb_wet = v; $("val-rev-wet").textContent = `${Math.round(v * 100)}%`; sendPatch({ space: { reverb_wet: v } }); });
   bindSlider("sl-rev-dec", (v) => { studioState.config.space.reverb_decay = v; $("val-rev-dec").textContent = `${Math.round(v * 100)}%`; sendPatch({ space: { reverb_decay: v } }); });
@@ -775,7 +820,13 @@ function wireUI() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      $("modal-devices").classList.add("hidden");
+      $("drawer-files").classList.add("hidden");
+      return;
+    }
     if (e.repeat) return;
+    if (!$("modal-devices").classList.contains("hidden") || !$("drawer-files").classList.contains("hidden")) return;
     const tag = e.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.code === "Space") { e.preventDefault(); $("btn-play").click(); }

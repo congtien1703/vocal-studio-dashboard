@@ -96,7 +96,7 @@ class AsyncAudioRecorder:
         self._active = False
         self._queue.put(None)
         if self._thread is not None:
-            self._thread.join(timeout=5.0)
+            self._thread.join(timeout=15.0)
             self._thread = None
 
         final_path = self._current_path
