@@ -96,6 +96,7 @@ class TrackInfo(BaseModel):
     scale: ScaleType = "major"
     source_mode: AudioSourceMode = "original"
     beat_ready: bool = False
+    video_ready: bool = False
 
 
 class PitchTelemetry(BaseModel):

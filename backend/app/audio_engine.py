@@ -113,11 +113,12 @@ class StudioAudioEngine:
         self._play_pos: int = 0
         self._is_playing: bool = False
 
-        # Streams & routing
-        self._duplex_stream: sd.Stream | None = None
-        self._output_only_stream: sd.OutputStream | None = None
+        # Streams & routing (DECOUPLED InputStream + OutputStream eliminates macOS cross-device clock crackle!)
+        self._input_stream: sd.InputStream | None = None
+        self._output_stream: sd.OutputStream | None = None
         self._stream_out: sd.OutputStream | None = None
-        self._stream_ring = StereoRingBuffer(capacity_frames=8192)
+        self._vocal_ring = StereoRingBuffer(capacity_frames=16384)
+        self._stream_ring = StereoRingBuffer(capacity_frames=16384)
         self._routing_status = RoutingStatus()
 
         # Telemetry
@@ -322,41 +323,45 @@ class StudioAudioEngine:
 
         monitor_active = False
         stream_active = False
+        self._vocal_ring = StereoRingBuffer(capacity_frames=16384)
 
+        # 1. Open Monitor OutputStream on its own native hardware clock (crystal-clear music + vocal)
         try:
-            self._duplex_stream = sd.Stream(
+            self._output_stream = sd.OutputStream(
                 samplerate=self.sample_rate,
                 blocksize=routing.blocksize,
-                device=(in_idx, mon_idx),
-                channels=(1, 2),
+                device=mon_idx,
+                channels=2,
                 dtype="float32",
                 latency="low",
-                callback=self._audio_callback,
+                callback=self._monitor_out_callback,
             )
-            self._duplex_stream.start()
+            self._output_stream.start()
             monitor_active = True
         except Exception as exc:
-            warnings.append(f"Không thể mở micro ({exc}) — chuyển sang phát nhạc không mic.")
-            self._duplex_stream = None
-            try:
-                self._output_only_stream = sd.OutputStream(
-                    samplerate=self.sample_rate,
-                    blocksize=routing.blocksize,
-                    device=mon_idx,
-                    channels=2,
-                    dtype="float32",
-                    latency="low",
-                    callback=self._output_only_callback,
-                )
-                self._output_only_stream.start()
-                monitor_active = True
-            except Exception as exc2:
-                warnings.append(f"Không thể mở loa/tai nghe: {exc2}")
-                self._output_only_stream = None
+            warnings.append(f"Không thể mở loa/tai nghe: {exc}")
+            self._output_stream = None
 
+        # 2. Open Mic InputStream independently on the mic's own clock (zero USB vs Built-in clock slip!)
+        try:
+            self._input_stream = sd.InputStream(
+                samplerate=self.sample_rate,
+                blocksize=routing.blocksize,
+                device=in_idx,
+                channels=1,
+                dtype="float32",
+                latency="low",
+                callback=self._mic_in_callback,
+            )
+            self._input_stream.start()
+        except Exception as exc:
+            warnings.append(f"Không thể mở micro ({exc}) — nhạc nền vẫn phát bình thường.")
+            self._input_stream = None
+
+        # 3. Optional Stream OutputStream (BlackHole 2ch for OBS / TikTok Live)
         if str_idx is not None:
             try:
-                self._stream_ring = StereoRingBuffer(capacity_frames=8192)
+                self._stream_ring = StereoRingBuffer(capacity_frames=16384)
                 self._stream_out = sd.OutputStream(
                     samplerate=self.sample_rate,
                     blocksize=routing.blocksize,
@@ -388,7 +393,7 @@ class StudioAudioEngine:
             self._stop_streams_locked()
 
     def _stop_streams_locked(self) -> None:
-        for stream_attr in ("_duplex_stream", "_output_only_stream", "_stream_out"):
+        for stream_attr in ("_input_stream", "_output_stream", "_stream_out"):
             st = getattr(self, stream_attr, None)
             if st is not None:
                 try:
@@ -448,6 +453,15 @@ class StudioAudioEngine:
         return round(float(pcm.shape[0]) / float(self.sample_rate), 2)
 
     @staticmethod
+    def _soft_limit(x: np.ndarray) -> np.ndarray:
+        # Transparent linear below 0.85, warm analog soft-saturation above 0.85
+        return np.where(
+            np.abs(x) <= 0.85,
+            x,
+            np.sign(x) * (0.85 + 0.13 * np.tanh((np.abs(x) - 0.85) / 0.13)),
+        ).astype(np.float32)
+
+    @staticmethod
     def mix_buses(
         vocal_stereo: np.ndarray,
         music_stereo: np.ndarray,
@@ -462,7 +476,7 @@ class StudioAudioEngine:
 
         # Stream bus is ALWAYS clean Master Mix (unaffected by Monitor-only Solo or Mute Mic in Monitor)
         stream_raw = (v_scaled + m_scaled) * master_gain
-        stream_out = np.clip(stream_raw, -0.98, 0.98).astype(np.float32)
+        stream_out = StudioAudioEngine._soft_limit(stream_raw)
 
         # Monitor bus respects Monitor-only Solo and Mute Mic in Monitor
         mon_v = np.zeros_like(v_scaled) if mixer.mute_mic_in_monitor else v_scaled
@@ -473,7 +487,7 @@ class StudioAudioEngine:
             mon_v = np.zeros_like(v_scaled)
 
         mon_raw = (mon_v + mon_m) * master_gain
-        mon_out = np.clip(mon_raw, -0.98, 0.98).astype(np.float32)
+        mon_out = StudioAudioEngine._soft_limit(mon_raw)
         return mon_out, stream_out
 
     @staticmethod
@@ -485,13 +499,11 @@ class StudioAudioEngine:
         v_gain = 0.0 if mixer.vocal_muted else mixer.vocal_volume
         master_gain = 0.0 if mixer.master_muted else mixer.master_volume
         if mixer.record_source == "vocal_only":
-            return np.clip(vocal_stereo * v_gain * master_gain, -0.98, 0.98).astype(
-                np.float32
-            )
+            return StudioAudioEngine._soft_limit(vocal_stereo * v_gain * master_gain)
         m_gain = 0.0 if mixer.music_muted else mixer.music_volume
-        return np.clip(
-            (vocal_stereo * v_gain + music_stereo * m_gain) * master_gain, -0.98, 0.98
-        ).astype(np.float32)
+        return StudioAudioEngine._soft_limit(
+            (vocal_stereo * v_gain + music_stereo * m_gain) * master_gain
+        )
 
     def _read_music_block(self, frames: int) -> np.ndarray:
         pcm = self._music_pcm
@@ -514,16 +526,38 @@ class StudioAudioEngine:
         self._is_playing = False
         return out
 
-    def _audio_callback(
+    def _mic_in_callback(
         self,
         indata: np.ndarray,
-        outdata: np.ndarray,
         frames: int,
         _time_info: Any,
         _status: sd.CallbackFlags,
     ) -> None:
         mono_in = indata[:, 0] if indata.ndim > 1 else indata
         vocal_stereo, pitch = self.dsp.process_block(mono_in)
+        self._vocal_ring.write(vocal_stereo)
+        self._vocal_vu = float(
+            min(1.0, np.sqrt(np.mean(vocal_stereo * vocal_stereo) + 1e-12) * 3.0)
+        )
+        self._last_pitch = pitch
+
+    def _monitor_out_callback(
+        self,
+        outdata: np.ndarray,
+        frames: int,
+        _time_info: Any,
+        _status: sd.CallbackFlags,
+    ) -> None:
+        if self._input_stream is not None:
+            # Keep vocal ring latency tight (if > 6 blocks buffered due to slight clock drift, skip excess)
+            avail = self._vocal_ring.available_read()
+            if avail > frames * 6:
+                self._vocal_ring.read(avail - frames * 2)
+            vocal_stereo = self._vocal_ring.read(frames)
+        else:
+            vocal_stereo = np.zeros((frames, 2), dtype=np.float32)
+            self._vocal_vu = 0.0
+
         music_stereo = self._read_music_block(frames)
         mon_out, stream_out = self.mix_buses(
             vocal_stereo, music_stereo, self._config.mixer
@@ -539,28 +573,12 @@ class StudioAudioEngine:
             )
             self.recorder.push_block(rec_block)
 
-        # Lightweight RMS telemetry
-        self._vocal_vu = float(min(1.0, np.sqrt(np.mean(vocal_stereo * vocal_stereo) + 1e-12) * 3.0))
-        self._music_vu = float(min(1.0, np.sqrt(np.mean(music_stereo * music_stereo) + 1e-12) * 3.0))
-        self._master_vu = float(min(1.0, np.sqrt(np.mean(stream_out * stream_out) + 1e-12) * 3.0))
-        self._last_pitch = pitch
-
-    def _output_only_callback(
-        self,
-        outdata: np.ndarray,
-        frames: int,
-        _time_info: Any,
-        _status: sd.CallbackFlags,
-    ) -> None:
-        music_stereo = self._read_music_block(frames)
-        zeros = np.zeros((frames, 2), dtype=np.float32)
-        mon_out, stream_out = self.mix_buses(zeros, music_stereo, self._config.mixer)
-        outdata[:] = mon_out
-        if self._stream_out is not None:
-            self._stream_ring.write(stream_out)
-        self._vocal_vu = 0.0
-        self._music_vu = float(min(1.0, np.sqrt(np.mean(music_stereo * music_stereo) + 1e-12) * 3.0))
-        self._master_vu = float(min(1.0, np.sqrt(np.mean(stream_out * stream_out) + 1e-12) * 3.0))
+        self._music_vu = float(
+            min(1.0, np.sqrt(np.mean(music_stereo * music_stereo) + 1e-12) * 3.0)
+        )
+        self._master_vu = float(
+            min(1.0, np.sqrt(np.mean(stream_out * stream_out) + 1e-12) * 3.0)
+        )
 
     def _stream_out_callback(
         self,

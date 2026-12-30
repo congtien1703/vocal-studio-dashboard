@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vocal Studio Console</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=2.3" />
+  <link rel="stylesheet" href="/static/style.css?v=3.0" />
 </head>
 <body>
   <header class="topbar">
@@ -51,10 +51,11 @@
       <div id="yt-error" class="alert-err hidden"></div>
       <div id="yt-results" class="results hidden"></div>
 
-      <div class="video-box">
-        <div id="yt-player"></div>
+      <div class="video-box" id="video-box">
+        <video id="karaoke-video" class="hidden" muted playsinline preload="auto"></video>
+        <button id="btn-fullscreen" class="fs-btn hidden" title="Toàn màn hình video">⛶</button>
         <div id="yt-placeholder" class="placeholder">Tìm bài Karaoke hoặc dán link YouTube để bắt đầu</div>
-        <div id="yt-loading" class="loading-overlay hidden">Đang tải nhạc & phân tích BPM / Tone...</div>
+        <div id="yt-loading" class="loading-overlay hidden">Đang tải video sạch &amp; phân tích BPM / Tone...</div>
       </div>
 
       <div id="track-controls" class="track-controls hidden">
@@ -312,6 +313,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=2.3"></script>
+  <script src="/static/app.js?v=3.0"></script>
 </body>
 </html>

@@ -211,6 +211,16 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         engine.set_track_musical_context(track.bpm, track.key, track.scale)
         return _current_state()
 
+    @app.get("/api/youtube/video/{video_id}")
+    def yt_video(video_id: str):
+        try:
+            video_path = youtube.get_video_path(video_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not video_path.is_file():
+            raise HTTPException(status_code=404, detail="Video chưa sẵn sàng")
+        return FileResponse(str(video_path), media_type="video/mp4")
+
     @app.post("/api/youtube/separate")
     def yt_separate():
         track: TrackInfo | None = state_holder["track"]

@@ -187,11 +187,15 @@ class _AdaptiveDenoiser:
             0.994 * self._noise_psd + 0.006 * mag2,
         )
 
-        alpha = 0.8 + 2.4 * float(strength)
-        floor_gain = max(0.06, 1.0 - 0.92 * float(strength))
+        # Musical gentle spectral Wiener suppression (prevents underwater/metallic "musical noise")
+        alpha = 0.4 + 0.9 * float(strength)
+        floor_gain = max(0.22, 1.0 - 0.72 * float(strength))
         snr_post = mag2 / (self._noise_psd + 1e-12)
         gain = np.maximum(floor_gain, 1.0 - alpha / np.maximum(snr_post, 1.0))
-        gain = (0.72 * self._prev_gain + 0.28 * gain).astype(np.float32)
+        # Smooth across neighboring frequency bins (3-bin kernel) to eliminate spectral ringing
+        if gain.size >= 3:
+            gain[1:-1] = 0.25 * gain[:-2] + 0.50 * gain[1:-1] + 0.25 * gain[2:]
+        gain = (0.78 * self._prev_gain + 0.22 * gain).astype(np.float32)
         self._prev_gain = gain
 
         synth = np.fft.irfft(spec * gain, n=2 * n).astype(np.float32) * self._win
@@ -451,8 +455,12 @@ class VocalDspChain:
         else:
             if f0 > 0.0:
                 q = quantize_pitch_to_scale(f0, at.key, at.scale)
-                alpha = 0.08 + 0.72 * at.retune_speed
-                target_shift = max(-4.0, min(4.0, q.semitone_shift))
+                # Natural vibrato dead-zone (+/- 18 cents) avoids metallic pitch chatter on in-tune singing
+                if abs(q.cents_error) < 18.0:
+                    target_shift = 0.0
+                else:
+                    target_shift = max(-3.0, min(3.0, q.semitone_shift))
+                alpha = 0.05 + 0.45 * at.retune_speed
                 self._smoothed_shift = (
                     (1.0 - alpha) * self._smoothed_shift + alpha * target_shift
                 )

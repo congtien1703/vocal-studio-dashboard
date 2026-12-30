@@ -1,6 +1,6 @@
 const KEYS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-const DRIFT_THRESHOLD_SEC = 0.25;
-const RESYNC_COOLDOWN_MS = 1500;
+const DRIFT_THRESHOLD_SEC = 0.22;
+const RESYNC_COOLDOWN_MS = 600;
 
 let studioState = null;
 let modesMeta = [];
@@ -11,8 +11,6 @@ let telemetry = {
   is_recording: false, record_sec: 0, talk_mode: false,
 };
 let ws = null;
-let ytPlayer = null;
-let ytReady = false;
 let lastVideoId = null;
 let lastIsPlaying = null;
 let lastResyncMs = 0;
@@ -256,7 +254,7 @@ function renderState() {
     renderSourceBox(track);
     if (lastVideoId !== track.video_id) {
       lastVideoId = track.video_id;
-      mountYouTubePlayer(track.video_id);
+      loadLocalVideo(track.video_id, track.video_ready);
     }
   }
 }
@@ -277,58 +275,22 @@ function renderSourceBox(track) {
   }
 }
 
-function mountYouTubePlayer(videoId) {
-  const init = () => {
-    if (!window.YT || !window.YT.Player) return;
-    if (ytPlayer && ytReady) {
-      ytPlayer.cueVideoById(videoId);
-      ytPlayer.mute();
-      lastIsPlaying = null;
-      lastResyncMs = performance.now();
-      return;
-    }
-    ytReady = false;
-    ytPlayer = new window.YT.Player("yt-player", {
-      videoId,
-      width: "100%",
-      height: "100%",
-      playerVars: {
-        autoplay: 0,
-        controls: 0,
-        modestbranding: 1,
-        rel: 0,
-        mute: 1,
-        playsinline: 1,
-        origin: location.origin,
-      },
-      events: {
-        onReady: (e) => {
-          ytReady = true;
-          lastIsPlaying = null;
-          e.target.mute();
-        },
-        onError: (e) => {
-          const code = e?.data;
-          const errEl = $("yt-error");
-          errEl.textContent =
-            code === 101 || code === 150
-              ? "Video này bị chủ kênh chặn nhúng khung hình (nhạc nền vẫn phát bình thường)."
-              : `Lỗi khung video YouTube (mã ${code}). Nhạc nền vẫn phát bình thường.`;
-          errEl.classList.remove("hidden");
-        },
-      },
-    });
-  };
-  if (window.YT && window.YT.Player) {
-    init();
-  } else {
-    window.onYouTubeIframeAPIReady = init;
-    if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
-      const s = document.createElement("script");
-      s.src = "https://www.youtube.com/iframe_api";
-      document.body.appendChild(s);
-    }
+function loadLocalVideo(videoId, videoReady) {
+  const video = $("karaoke-video");
+  const fsBtn = $("btn-fullscreen");
+  lastIsPlaying = null;
+  lastResyncMs = 0;
+  if (!videoReady) {
+    video.classList.add("hidden");
+    fsBtn.classList.add("hidden");
+    video.removeAttribute("src");
+    return;
   }
+  video.muted = true;
+  video.src = `/api/youtube/video/${encodeURIComponent(videoId)}`;
+  video.load();
+  video.classList.remove("hidden");
+  fsBtn.classList.remove("hidden");
 }
 
 function setVu(elId, val, muted) {
@@ -378,20 +340,28 @@ function renderTelemetry() {
     }
   }
 
-  // Sync YouTube IFrame cleanly only after player is ready
-  if (ytPlayer && ytReady && typeof ytPlayer.playVideo === "function" && studioState?.track) {
+  // Sync local clean HTML5 <video> to Python CoreAudio clock (zero spinner, zero overlays)
+  const video = $("karaoke-video");
+  if (video && video.src && studioState?.track?.video_ready) {
     try {
+      video.muted = true;
       if (lastIsPlaying !== telemetry.is_playing) {
-        ytPlayer.mute();
-        if (telemetry.is_playing) ytPlayer.playVideo();
-        else ytPlayer.pauseVideo();
         lastIsPlaying = telemetry.is_playing;
-      }
-      if (telemetry.is_playing && ytPlayer.getPlayerState && ytPlayer.getPlayerState() === 1) {
+        if (telemetry.is_playing) {
+          if (Math.abs(video.currentTime - telemetry.clock_sec) > DRIFT_THRESHOLD_SEC) {
+            video.currentTime = telemetry.clock_sec;
+          }
+          video.play().catch(() => {});
+        } else {
+          video.pause();
+        }
+      } else if (telemetry.is_playing && video.readyState >= 2) {
         const now = performance.now();
-        const cur = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
-        if (now - lastResyncMs >= RESYNC_COOLDOWN_MS && Math.abs(telemetry.clock_sec - cur) > DRIFT_THRESHOLD_SEC) {
-          ytPlayer.seekTo(telemetry.clock_sec, true);
+        if (
+          now - lastResyncMs >= RESYNC_COOLDOWN_MS &&
+          Math.abs(telemetry.clock_sec - video.currentTime) > DRIFT_THRESHOLD_SEC
+        ) {
+          video.currentTime = telemetry.clock_sec;
           lastResyncMs = now;
         }
       }
@@ -630,6 +600,16 @@ function wireUI() {
   };
 
   $("btn-play").onclick = () => fetch(`/api/transport/${telemetry.is_playing ? "pause" : "play"}`, { method: "POST" });
+  $("btn-fullscreen").onclick = () => {
+    const v = $("karaoke-video");
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.();
+    } else if (v.requestFullscreen) {
+      v.requestFullscreen();
+    } else if (v.webkitEnterFullscreen) {
+      v.webkitEnterFullscreen();
+    }
+  };
   $("seek-slider").onchange = (e) => {
     const sec = Number(e.target.value);
     lastResyncMs = performance.now();
@@ -638,7 +618,8 @@ function wireUI() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seconds: sec }),
     });
-    if (ytPlayer) ytPlayer.seekTo(sec, true);
+    const v = $("karaoke-video");
+    if (v && v.src) v.currentTime = sec;
   };
 
   $("bpm-input").oninput = (e) => {

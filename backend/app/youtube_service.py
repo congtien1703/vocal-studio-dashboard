@@ -154,6 +154,40 @@ class YouTubeService:
                 return beat_path
         return tdir / "original.wav"
 
+    def get_video_path(self, video_id: str) -> Path:
+        vid = extract_video_id(video_id)
+        return self._track_dir(vid) / "video.mp4"
+
+    def _ensure_local_video(self, video_id: str, tdir: Path) -> bool:
+        video_path = tdir / "video.mp4"
+        if video_path.exists() and video_path.stat().st_size > 10_000:
+            return True
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        tmp_path = tdir / "video.tmp.mp4"
+        tmp_path.unlink(missing_ok=True)
+        try:
+            proc = subprocess.run(
+                [
+                    *build_yt_dlp_base_cmd(),
+                    "-f",
+                    "bestvideo[height<=720][vcodec^=avc1][ext=mp4]/best[height<=720][ext=mp4]/best[ext=mp4]",
+                    "--no-playlist",
+                    "-o",
+                    str(tmp_path),
+                    url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 10_000:
+                tmp_path.replace(video_path)
+                return True
+        except Exception:
+            pass
+        tmp_path.unlink(missing_ok=True)
+        return False
+
     def load_track(self, url_or_id: str) -> TrackInfo:
         video_id = extract_video_id(url_or_id)
         tdir = self._track_dir(video_id)
@@ -162,8 +196,10 @@ class YouTubeService:
         beat_path = tdir / "beat.wav"
 
         if wav_path.exists() and meta_path.exists():
+            video_ready = self._ensure_local_video(video_id, tdir)
             data = json.loads(meta_path.read_text(encoding="utf-8"))
             data["beat_ready"] = beat_path.exists()
+            data["video_ready"] = video_ready
             return TrackInfo.model_validate(data)
 
         url = f"https://www.youtube.com/watch?v={video_id}"
@@ -231,6 +267,7 @@ class YouTubeService:
             for rf in raw_files:
                 rf.unlink(missing_ok=True)
 
+        video_ready = self._ensure_local_video(video_id, tdir)
         analysis = analyze_audio_file(wav_path)
         track = TrackInfo(
             video_id=video_id,
@@ -243,6 +280,7 @@ class YouTubeService:
             scale=analysis.scale,
             source_mode="original",
             beat_ready=beat_path.exists(),
+            video_ready=video_ready,
         )
         meta_path.write_text(track.model_dump_json(indent=2), encoding="utf-8")
         return track
