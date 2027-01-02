@@ -120,7 +120,7 @@ async function loadPlugins() {
   const { plugins } = await res.json();
   const sel = $("plugin-select");
   const cur = studioState?.config?.auto_tune?.plugin_path || "";
-  sel.innerHTML = `<option value="">Built-in Low-Latency DSP (Mặc định)</option>`;
+  sel.innerHTML = `<option value="">Built-in Signalsmith Stretch (Mặc định)</option>`;
   for (const p of plugins || []) {
     const opt = document.createElement("option");
     opt.value = p.path;
@@ -555,41 +555,52 @@ async function openRecordingsDrawer() {
     const div = document.createElement("div");
     div.className = "rec-item";
 
-    const top = document.createElement("div");
-    top.className = "rec-top";
+    const head = document.createElement("div");
+    head.className = "rec-head";
 
-    const meta = document.createElement("div");
     const fname = document.createElement("div");
-    fname.style.cssText = "font-weight:700;font-size:12px;";
+    fname.className = "rec-name";
     fname.textContent = r.filename;
+    if (r.filename.includes("_studio")) {
+      const tag = document.createElement("span");
+      tag.className = "badge green";
+      tag.style.marginLeft = "6px";
+      tag.textContent = "STUDIO 48kHz";
+      fname.appendChild(tag);
+    }
     const sub = document.createElement("div");
-    sub.style.cssText = "font-size:11px;color:#a1a1aa;";
+    sub.className = "rec-meta";
     sub.textContent = `${r.duration_sec}s · ${(r.size_bytes / 1024 / 1024).toFixed(2)} MB`;
-    meta.append(fname, sub);
+    head.append(fname, sub);
+
+    const audio = document.createElement("audio");
+    audio.controls = true;
+    const fileUrl = `/api/recordings/${encodeURIComponent(r.filename)}`;
+    audio.src = fileUrl;
 
     const btns = document.createElement("div");
-    btns.className = "row-inline";
-    const fileUrl = `/api/recordings/${encodeURIComponent(r.filename)}`;
+    btns.className = "rec-actions";
     if (r.filename.toLowerCase().endsWith(".wav")) {
       const masterBtn = document.createElement("button");
       masterBtn.className = "btn sm green-soft";
-      masterBtn.textContent = "✨ Studio Master";
-      masterBtn.title = "Lọc AI GTCRN + cắt hơi thở + Match EQ + chuẩn -16 LUFS";
+      masterBtn.textContent = "✨ Studio Master 48kHz";
+      masterBtn.title = "DPDFNet2 48kHz HR + cắt hơi thở + Match EQ + chuẩn -16 LUFS";
       masterBtn.onclick = async () => {
         masterBtn.disabled = true;
-        masterBtn.textContent = "Đang xử lý...";
+        masterBtn.textContent = "Đang xử lý 48kHz...";
         try {
           const mr = await fetch(`${fileUrl}/enhance`, { method: "POST" });
           const md = await mr.json();
           if (!mr.ok) throw new Error(md.detail || "Không thể xử lý Studio Master");
           await openRecordingsDrawer();
-          showBannerError(
-            `✨ Đã tạo ${md.filename} — cắt ${md.breaths_found} tiếng thở · Trước: ${md.before.summary} → Sau: ${md.after.summary}`
-          );
+          const toast = $("master-toast");
+          toast.textContent =
+            `✨ ${md.filename} (${md.neural_engine}) · ${md.before_lufs} → ${md.after_lufs} LUFS · cắt ${md.breaths_found} tiếng thở · Trước: ${md.before.summary} → Sau: ${md.after.summary}`;
+          toast.classList.remove("hidden");
         } catch (e) {
           showBannerError(`Lỗi Studio Master: ${e.message}`);
           masterBtn.disabled = false;
-          masterBtn.textContent = "✨ Studio Master";
+          masterBtn.textContent = "✨ Studio Master 48kHz";
         }
       };
       btns.append(masterBtn);
@@ -602,7 +613,7 @@ async function openRecordingsDrawer() {
     dl.className = "btn sm";
     dl.href = fileUrl;
     dl.setAttribute("download", r.filename);
-    dl.textContent = "Tải";
+    dl.textContent = "Tải xuống";
     const del = document.createElement("button");
     del.className = "btn sm";
     del.textContent = "Xóa";
@@ -611,13 +622,8 @@ async function openRecordingsDrawer() {
       if (dr.ok) openRecordingsDrawer();
     };
     btns.append(finderBtn, dl, del);
-    top.append(meta, btns);
 
-    const audio = document.createElement("audio");
-    audio.controls = true;
-    audio.src = fileUrl;
-
-    div.append(top, audio);
+    div.append(head, audio, btns);
     list.appendChild(div);
   }
 }
@@ -725,6 +731,15 @@ function wireUI() {
     renderState();
   };
 
+  // FX Rack Tabs
+  document.querySelectorAll("#fx-tabs .fx-tab").forEach((tab) => {
+    tab.onclick = () => {
+      const target = tab.dataset.tab;
+      document.querySelectorAll("#fx-tabs .fx-tab").forEach((t) => t.classList.toggle("active", t === tab));
+      document.querySelectorAll(".fx-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== target));
+    };
+  });
+
   // Topbar actions
   function setAbBypass(active) {
     if (!studioState) return;
@@ -732,7 +747,7 @@ function wireUI() {
     studioState.bypass_ab = active;
     const btn = $("btn-ab-hold");
     btn.className = `btn ${active ? "ab-active" : ""}`;
-    btn.textContent = active ? "B: ĐANG NGHE GỐC" : "B: Nghe gốc";
+    btn.textContent = active ? "B: ĐANG NGHE GỐC" : "B: Gốc";
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "patch", payload: { bypass_ab: active } }));
     } else {

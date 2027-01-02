@@ -107,6 +107,8 @@ def test_auto_enhance_and_offline_studio_master_end_to_end(tmp_path: Path):
     mastered = master_recording_wav(wav_in, rec_dir)
     out_file = rec_dir / mastered["filename"]
     assert out_file.is_file()
+    assert mastered["neural_engine"] in {"DPDFNet2 48kHz HR", "GTCRN 16kHz", "DSP Only"}
+    assert "after_lufs" in mastered and "before_lufs" in mastered
     out_data, out_sr = sf.read(str(out_file), dtype="float32")
     assert out_sr == sr
     assert out_data.shape[0] > sr

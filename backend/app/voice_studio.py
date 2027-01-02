@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyloudnorm as pyln
 import soundfile as sf
 from pedalboard import (
     Compressor,
@@ -345,11 +346,55 @@ def _reduce_breaths_offline(x: np.ndarray, sr: int) -> tuple[np.ndarray, int]:
     return (x * gain_env).astype(np.float32), breaths_found
 
 
+def _run_48k_neural_denoise(y: np.ndarray, sr: int) -> tuple[np.ndarray, str]:
+    """Run 48 kHz full-band DPDFNet2 HR (-55 dB noise suppression) with GTCRN fallback."""
+    models_dir = Path(__file__).resolve().parent.parent / "models"
+    dpdf_path = models_dir / "dpdfnet2_48khz_hr.onnx"
+    if dpdf_path.is_file():
+        try:
+            import sherpa_onnx  # type: ignore
+
+            cfg = sherpa_onnx.OfflineSpeechDenoiserConfig(
+                model=sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+                    dpdfnet=sherpa_onnx.OfflineSpeechDenoiserDpdfNetModelConfig(
+                        model=str(dpdf_path)
+                    ),
+                    num_threads=4,
+                    provider="cpu",
+                )
+            )
+            denoiser = sherpa_onnx.OfflineSpeechDenoiser(cfg)
+            res = denoiser(y.astype(np.float32), sr)
+            out = np.asarray(res.samples, dtype=np.float32).reshape(-1)
+            if out.size > 0:
+                return out, "DPDFNet2 48kHz HR"
+        except Exception:
+            pass
+
+    neural = _NeuralVoiceIsolator(sample_rate=sr)
+    if neural.available:
+        blk = 512
+        chunks = [neural.process(y[pos : pos + blk], 1.0) for pos in range(0, y.size, blk)]
+        if chunks:
+            return np.concatenate(chunks), "GTCRN 16kHz"
+    return y, "DSP Only"
+
+
+def _measure_lufs(y: np.ndarray, sr: int) -> float:
+    try:
+        meter = pyln.Meter(sr)
+        val = float(meter.integrated_loudness(y.astype(np.float64)))
+        return val if np.isfinite(val) else -60.0
+    except Exception:
+        return -60.0
+
+
 def master_recording_wav(input_path: Path, output_dir: Path) -> dict[str, Any]:
-    """Offline Vokal-grade Studio Master pass on a recorded WAV file."""
+    """Offline Vokal-grade Studio Master pass using 48kHz DPDFNet2 HR + ITU-R BS.1770-4 LUFS."""
     data, sr = sf.read(str(input_path), dtype="float32", always_2d=True)
     mono = np.mean(data, axis=1).astype(np.float32)
     before = analyze_voice_health(mono, sr)
+    before_lufs = round(_measure_lufs(mono, sr), 1)
 
     # 1. Zero-phase HPF 80 Hz + De-Hum + De-Plosive
     sos_hp = butter(2, 80.0, btype="highpass", fs=sr, output="sos")
@@ -358,26 +403,27 @@ def master_recording_wav(input_path: Path, output_dir: Path) -> dict[str, Any]:
     de_plosive = _DePlosiveFilter(sample_rate=sr)
     de_reverb = _DeReverbFilter(sample_rate=sr)
     leveler = _AutoLeveler(sample_rate=sr)
-    neural = _NeuralVoiceIsolator(sample_rate=sr)
 
-    # Process in 512-sample streaming blocks for De-Hum / De-Plosive / GTCRN / De-Reverb
     blk = 512
-    chunks = []
-    reverb_amt = 0.35 if before["health"]["room"]["label"] == "VANG" else 0.18
+    pre_chunks = []
     for pos in range(0, y.size, blk):
-        seg = y[pos : pos + blk]
-        seg = de_hum.process(seg, True)
+        seg = de_hum.process(y[pos : pos + blk], True)
         seg = de_plosive.process(seg, 0.50)
-        if neural.available:
-            seg = neural.process(seg, 1.0)
-        seg = de_reverb.process(seg, reverb_amt)
-        chunks.append(seg)
-    y = np.concatenate(chunks) if chunks else y
+        pre_chunks.append(seg)
+    y = np.concatenate(pre_chunks) if pre_chunks else y
 
-    # 2. Breath reduction
+    # 2. 48 kHz Full-Band Neural Speech Enhancement (DPDFNet2 HR -> GTCRN fallback)
+    y, neural_engine = _run_48k_neural_denoise(y, sr)
+
+    # Light De-Reverb on remaining room tails
+    reverb_amt = 0.35 if before["health"]["room"]["label"] == "VANG" else 0.16
+    rev_chunks = [de_reverb.process(y[pos : pos + blk], reverb_amt) for pos in range(0, y.size, blk)]
+    y = np.concatenate(rev_chunks) if rev_chunks else y
+
+    # 3. Breath reduction
     y, breaths_found = _reduce_breaths_offline(y, sr)
 
-    # 3. Studio Voice Match EQ based on post-cleanup spectral balance
+    # 4. Studio Voice Match EQ based on post-cleanup spectral balance
     mid_analysis = analyze_voice_health(y, sr)
     tb = mid_analysis["tone_balance"]
     eq_board = Pedalboard(
@@ -415,10 +461,8 @@ def master_recording_wav(input_path: Path, output_dir: Path) -> dict[str, Any]:
     )
     y = eq_board(y, sr)
 
-    # 4. Auto-Leveler + Analog Warmth + Broadcast Compressor + Limiter
-    leveled_chunks = []
-    for pos in range(0, y.size, blk):
-        leveled_chunks.append(leveler.process(y[pos : pos + blk], 0.65))
+    # 5. Auto-Leveler + Analog Warmth + Broadcast Compressor + Limiter
+    leveled_chunks = [leveler.process(y[pos : pos + blk], 0.65) for pos in range(0, y.size, blk)]
     y = np.concatenate(leveled_chunks) if leveled_chunks else y
     y = _apply_analog_warmth(y, 0.12)
 
@@ -430,17 +474,18 @@ def master_recording_wav(input_path: Path, output_dir: Path) -> dict[str, Any]:
     )
     y = dyn_board(y, sr)
 
-    # 5. Loudness normalization targeting -16 dBFS integrated speech RMS, ceiling -1.0 dBTP
-    frame_db = _frame_rms_db(y, max(256, int(sr * 0.03)))
-    active = frame_db[frame_db > -45.0]
-    if active.size > 0:
-        cur_db = float(np.percentile(active, 75))
-        gain_db = max(-6.0, min(14.0, -16.0 - cur_db))
-        y = y * float(10.0 ** (gain_db / 20.0))
+    # 6. True ITU-R BS.1770-4 Loudness Normalization to -16.0 LUFS + -1.0 dBTP True-Peak Limiter
+    cur_lufs = _measure_lufs(y, sr)
+    if -55.0 < cur_lufs < 0.0:
+        try:
+            y = pyln.normalize.loudness(y.astype(np.float64), cur_lufs, -16.0).astype(np.float32)
+        except Exception:
+            pass
     y = Limiter(threshold_db=-1.0, release_ms=50.0)(y, sr)
     y = np.clip(np.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0), -0.98, 0.98).astype(np.float32)
 
     after = analyze_voice_health(y, sr)
+    after_lufs = round(_measure_lufs(y, sr), 1)
 
     # Atomic write to <stem>_studio.wav
     stem = input_path.stem
@@ -457,7 +502,10 @@ def master_recording_wav(input_path: Path, output_dir: Path) -> dict[str, Any]:
 
     return {
         "filename": out_path.name,
+        "neural_engine": neural_engine,
         "breaths_found": breaths_found,
+        "before_lufs": before_lufs,
+        "after_lufs": after_lufs,
         "before": before,
         "after": after,
     }

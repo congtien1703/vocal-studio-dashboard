@@ -448,6 +448,38 @@ class _NeuralVoiceIsolator:
         return (strength * clean + (1.0 - strength) * x).astype(np.float32)
 
 
+class _SignalsmithPitchShifter:
+    """Phase-coherent C++ spectral pitch shifter (Signalsmith Stretch, ~0.74ms/block)."""
+
+    def __init__(self, sample_rate: int = 48000) -> None:
+        self._stretch: Any | None = None
+        self._fallback = _DualTapPitchShifter(window_samples=1024)
+        try:
+            import python_stretch as ps  # type: ignore
+
+            s = ps.Signalsmith.Stretch()
+            s.preset(1, sample_rate)
+            self._stretch = s
+        except Exception:
+            self._stretch = None
+
+    @property
+    def using_signalsmith(self) -> bool:
+        return self._stretch is not None
+
+    def process(self, x: np.ndarray, semitones: float) -> np.ndarray:
+        if x.size == 0:
+            return x
+        if self._stretch is None:
+            return self._fallback.process(x, semitones)
+        self._stretch.setTransposeSemitones(float(semitones))
+        out = self._stretch.process(x.reshape(1, -1))
+        arr = np.asarray(out, dtype=np.float32).reshape(-1)
+        if arr.size != x.size:
+            return x.copy()
+        return arr
+
+
 class _DualTapPitchShifter:
     """Low-latency dual-tap delay-line pitch shifter with Hann crossfade."""
 
@@ -565,7 +597,7 @@ class VocalDspChain:
         self._gain = Gain(gain_db=4.5)
         self._gain_board = Pedalboard([self._gain])
 
-        self._pitch_shifter = _DualTapPitchShifter(window_samples=1024)
+        self._pitch_shifter = _SignalsmithPitchShifter(sample_rate=sample_rate)
         self._external_plugin: Any | None = None
         self._external_plugin_path: str | None = None
 

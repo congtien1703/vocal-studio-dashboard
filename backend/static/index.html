@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vocal Studio Console</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=3.2" />
+  <link rel="stylesheet" href="/static/style.css?v=3.3" />
 </head>
 <body>
   <header class="topbar">
@@ -25,13 +25,11 @@
 
     <div class="actions">
       <button id="btn-auto-enhance" class="btn amber" title="Quét 4 giây giọng nói và tự cân chỉnh chất phòng thu">✨ Auto-Enhance</button>
-      <button id="btn-ab-hold" class="btn" title="Giữ nút hoặc phím B để nghe so sánh giọng gốc cân bằng âm lượng">B: Nghe gốc</button>
+      <button id="btn-ab-hold" class="btn" title="Giữ nút hoặc phím B để nghe so sánh giọng gốc cân bằng âm lượng">B: Gốc</button>
       <button id="btn-talk" class="btn" title="Phím tắt: T">Đang hát (FX)</button>
-      <button id="btn-mon-mic" class="btn" title="Tắt mic trong tai nghe kiểm âm">Nghe Mic</button>
-      <button id="btn-rec-src" class="btn green-soft" title="Chuyển nguồn thu âm">Chỉ thu giọng</button>
       <button id="btn-record" class="btn" title="Phím tắt: R">● Thu âm</button>
       <button id="btn-files" class="btn">File thu</button>
-      <button id="btn-devices" class="btn">⚙ Cài đặt</button>
+      <button id="btn-devices" class="btn" title="Cài đặt thiết bị & Plugin">⚙</button>
     </div>
   </header>
 
@@ -150,14 +148,25 @@
           </div>
         </div>
       </div>
+
+      <div class="mixer-quickbar">
+        <button id="btn-mon-mic" class="btn sm" style="flex:1" title="Tắt mic trong tai nghe kiểm âm">Nghe Mic</button>
+        <button id="btn-rec-src" class="btn sm green-soft" style="flex:1" title="Chuyển nguồn thu âm">Chỉ thu giọng</button>
+      </div>
     </section>
 
-    <!-- RIGHT: VOCAL FX RACK -->
+    <!-- RIGHT: TABBED VOCAL FX RACK -->
     <div class="col-fx">
-      <!-- VOICE ISOLATION & STUDIO VOICE -->
-      <section class="panel">
+      <div class="fx-tabs" id="fx-tabs">
+        <button data-tab="voice" class="fx-tab active">Giọng &amp; Lọc AI</button>
+        <button data-tab="autotune" class="fx-tab">Auto-Tune</button>
+        <button data-tab="space" class="fx-tab">Vang Số (FX)</button>
+      </div>
+
+      <!-- TAB 1: STUDIO VOICE & AI CLEANUP -->
+      <section class="panel fx-pane" data-pane="voice">
         <div class="panel-head">
-          <span>STUDIO VOICE & LỌC TẠP ÂM</span>
+          <span>STUDIO VOICE &amp; LỌC AI</span>
           <div class="row-inline">
             <button id="btn-dehum" class="pill green" title="Cắt ù điện 50/100/150Hz">De-Hum</button>
             <button id="btn-voice-only" class="pill green">Chỉ giọng nói: ON</button>
@@ -169,7 +178,7 @@
           <div id="voice-health-pills" class="health-pills"></div>
         </div>
 
-        <div class="seg-row" id="voice-styles">
+        <div class="seg-row seg-wrap" id="voice-styles">
           <button data-vstyle="neutral" class="seg-btn active">Neutral</button>
           <button data-vstyle="broadcast" class="seg-btn">Broadcast</button>
           <button data-vstyle="warm" class="seg-btn">Warm</button>
@@ -195,60 +204,68 @@
             <div class="slider-lbl"><span>Auto-Leveler (Đều)</span><span id="val-leveler" class="mono">35%</span></div>
             <input id="sl-leveler" type="range" min="0" max="1" step="0.01" value="0.35" />
           </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>De-Plosive (Bụp hơi)</span><span id="val-deplosive" class="mono">35%</span></div>
-            <input id="sl-deplosive" type="range" min="0" max="1" step="0.01" value="0.35" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>De-Reverb (Khô phòng)</span><span id="val-dereverb" class="mono">0%</span></div>
-            <input id="sl-dereverb" type="range" min="0" max="1" step="0.01" value="0" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Nén giọng (Comp)</span><span id="val-comp" class="mono">45%</span></div>
-            <input id="sl-comp" type="range" min="0" max="1" step="0.01" value="0.45" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Ấm Analog (Sat)</span><span id="val-sat" class="mono">8%</span></div>
-            <input id="sl-sat" type="range" min="0" max="1" step="0.01" value="0.08" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Cắt chói (De-Harsh)</span><span id="val-deharsh" class="mono">20%</span></div>
-            <input id="sl-deharsh" type="range" min="0" max="1" step="0.01" value="0.20" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Độ thoáng (Air)</span><span id="val-air" class="mono">15%</span></div>
-            <input id="sl-air" type="range" min="0" max="1" step="0.01" value="0.15" />
-          </div>
         </div>
 
-        <div class="sliders-5">
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Bass</span><span id="val-eq-low" class="mono">-1.0</span></div>
-            <input id="sl-eq-low" type="range" min="-12" max="12" step="0.5" value="-1" />
+        <details class="pro-details">
+          <summary>Tinh chỉnh nâng cao (Repair, Color &amp; EQ 5 băng)</summary>
+          <div class="pro-body">
+            <div class="sliders-2">
+              <div class="slider-item">
+                <div class="slider-lbl"><span>De-Plosive (Bụp hơi)</span><span id="val-deplosive" class="mono">35%</span></div>
+                <input id="sl-deplosive" type="range" min="0" max="1" step="0.01" value="0.35" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>De-Reverb (Khô phòng)</span><span id="val-dereverb" class="mono">0%</span></div>
+                <input id="sl-dereverb" type="range" min="0" max="1" step="0.01" value="0" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Nén giọng (Comp)</span><span id="val-comp" class="mono">45%</span></div>
+                <input id="sl-comp" type="range" min="0" max="1" step="0.01" value="0.45" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Ấm Analog (Sat)</span><span id="val-sat" class="mono">8%</span></div>
+                <input id="sl-sat" type="range" min="0" max="1" step="0.01" value="0.08" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Cắt chói (De-Harsh)</span><span id="val-deharsh" class="mono">20%</span></div>
+                <input id="sl-deharsh" type="range" min="0" max="1" step="0.01" value="0.20" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Độ thoáng (Air)</span><span id="val-air" class="mono">15%</span></div>
+                <input id="sl-air" type="range" min="0" max="1" step="0.01" value="0.15" />
+              </div>
+            </div>
+
+            <div class="sliders-5">
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Bass</span><span id="val-eq-low" class="mono">-1.0</span></div>
+                <input id="sl-eq-low" type="range" min="-12" max="12" step="0.5" value="-1" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Đục</span><span id="val-eq-lowmid" class="mono">-1.5</span></div>
+                <input id="sl-eq-lowmid" type="range" min="-12" max="12" step="0.5" value="-1.5" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Mid</span><span id="val-eq-mid" class="mono">+1.5</span></div>
+                <input id="sl-eq-mid" type="range" min="-12" max="12" step="0.5" value="1.5" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Rõ 3k</span><span id="val-eq-pres" class="mono">+1.5</span></div>
+                <input id="sl-eq-pres" type="range" min="-12" max="12" step="0.5" value="1.5" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-lbl"><span>Treble</span><span id="val-eq-high" class="mono">+2.0</span></div>
+                <input id="sl-eq-high" type="range" min="-12" max="12" step="0.5" value="2" />
+              </div>
+            </div>
           </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Đục 400</span><span id="val-eq-lowmid" class="mono">-1.5</span></div>
-            <input id="sl-eq-lowmid" type="range" min="-12" max="12" step="0.5" value="-1.5" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Mid</span><span id="val-eq-mid" class="mono">+1.5</span></div>
-            <input id="sl-eq-mid" type="range" min="-12" max="12" step="0.5" value="1.5" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Rõ 3.2k</span><span id="val-eq-pres" class="mono">+1.5</span></div>
-            <input id="sl-eq-pres" type="range" min="-12" max="12" step="0.5" value="1.5" />
-          </div>
-          <div class="slider-item">
-            <div class="slider-lbl"><span>Treble</span><span id="val-eq-high" class="mono">+2.0</span></div>
-            <input id="sl-eq-high" type="range" min="-12" max="12" step="0.5" value="2" />
-          </div>
-        </div>
+        </details>
       </section>
 
-      <!-- AUTO-TUNE -->
-      <section class="panel">
+      <!-- TAB 2: AUTO-TUNE -->
+      <section class="panel fx-pane hidden" data-pane="autotune">
         <div class="panel-head">
-          <span>AUTO-TUNE (CHỈNH CAO ĐỘ)</span>
+          <span>AUTO-TUNE (SIGNALSMITH / AU-VST3)</span>
           <button id="btn-autotune" class="pill green">ON</button>
         </div>
 
@@ -259,7 +276,7 @@
         </div>
 
         <select id="plugin-select" class="full-select">
-          <option value="">Built-in Low-Latency DSP (Mặc định)</option>
+          <option value="">Built-in Signalsmith Stretch (Mặc định)</option>
         </select>
 
         <div class="sliders-2">
@@ -274,8 +291,8 @@
         </div>
       </section>
 
-      <!-- STUDIO SPACE -->
-      <section class="panel">
+      <!-- TAB 3: STUDIO SPACE -->
+      <section class="panel fx-pane hidden" data-pane="space">
         <div class="panel-head">
           <span>ÂM VANG PHÒNG THU (REVERB & DELAY)</span>
           <span id="delay-ms-lbl" class="mono cyan-txt">375 ms</span>
@@ -360,10 +377,11 @@
         <h2>Bản thu âm đã lưu</h2>
         <button id="close-files" class="btn sm">✕</button>
       </div>
+      <div id="master-toast" class="master-toast hidden"></div>
       <div id="recordings-list" class="rec-list"></div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=3.2"></script>
+  <script src="/static/app.js?v=3.3"></script>
 </body>
 </html>
