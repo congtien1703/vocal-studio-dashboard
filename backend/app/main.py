@@ -24,6 +24,7 @@ from app.models import (
 )
 from app.plugin_scanner import is_allowed_plugin_path, scan_macos_plugins
 from app.presets import MODE_METADATA, PresetStore
+from app.voice_studio import auto_enhance_from_samples, master_recording_wav
 from app.youtube_service import YouTubeService
 
 
@@ -120,6 +121,7 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
             active_mode=engine.active_mode,
             config=engine.config,
             talk_mode=engine.talk_mode,
+            bypass_ab=engine.bypass_ab,
             routing=engine.routing_status,
             track=state_holder["track"],
             bpm_override=state_holder["bpm_override"],
@@ -197,6 +199,20 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         except (TypeError, ValueError, ValidationError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return _current_state()
+
+    @app.post("/api/voice/auto-enhance")
+    async def voice_auto_enhance():
+        samples = engine.get_recent_mic_samples(seconds=4.0)
+        result = await asyncio.to_thread(
+            auto_enhance_from_samples, samples, engine.sample_rate, engine.active_mode
+        )
+        if result["applied"] and result["patch"]:
+            _apply_patch_safe(result["patch"])
+        return {
+            "applied": result["applied"],
+            "analysis": result["analysis"],
+            "state": _current_state().model_dump(),
+        }
 
     @app.post("/api/youtube/search")
     async def yt_search(req: SearchRequest):
@@ -312,6 +328,21 @@ def create_app(data_dir: Path | None = None, dry_run: bool = False) -> FastAPI:
         target = _safe_recording_path(filename)
         subprocess.run(["open", "-R", str(target)], timeout=5, check=False)
         return {"revealed": target.name}
+
+    @app.post("/api/recordings/{filename}/enhance")
+    async def enhance_recording(filename: str):
+        target = _safe_recording_path(filename)
+        if target.suffix.lower() != ".wav":
+            raise HTTPException(
+                status_code=400, detail="Chỉ hỗ trợ Studio Master cho file WAV"
+            )
+        try:
+            result = await asyncio.to_thread(
+                master_recording_wav, target, engine.recorder.recordings_dir
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return result
 
     @app.delete("/api/recordings/{filename}")
     def delete_recording(filename: str):

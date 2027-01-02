@@ -214,7 +214,7 @@ function renderState() {
   $("solo-vocal").className = `btn sm ${mixer.solo_channel === "vocal" ? "amber" : ""}`;
   $("solo-music").className = `btn sm ${mixer.solo_channel === "music" ? "amber" : ""}`;
 
-  // Voice isolation & Tone
+  // Voice isolation & Studio Voice
   const vOnly = tone.voice_only_filter !== false;
   const hasGtcrn = Boolean(studioState.neural_gtcrn_available);
   $("btn-voice-only").textContent = hasGtcrn
@@ -222,19 +222,43 @@ function renderState() {
     : (vOnly ? "Chỉ giọng nói: ON" : "Chỉ giọng nói: OFF");
   $("btn-voice-only").className = `pill ${vOnly ? "green" : "off"}`;
 
+  const deHumOn = tone.de_hum !== false;
+  $("btn-dehum").className = `pill ${deHumOn ? "green" : "off"}`;
+
+  const curVStyle = tone.voice_style || "neutral";
+  document.querySelectorAll("#voice-styles .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.vstyle === curVStyle);
+  });
+
   $("sl-gain").value = tone.input_gain_db;
   $("val-gain").textContent = `${tone.input_gain_db > 0 ? "+" : ""}${tone.input_gain_db.toFixed(1)} dB`;
   $("sl-denoise").value = tone.noise_reduction ?? 0.45;
   $("val-denoise").textContent = `${Math.round((tone.noise_reduction ?? 0.45) * 100)}%`;
   $("sl-gate").value = tone.gate_threshold_db;
   $("val-gate").textContent = `${Math.round(tone.gate_threshold_db)} dB`;
+  $("sl-leveler").value = tone.auto_leveler ?? 0.35;
+  $("val-leveler").textContent = `${Math.round((tone.auto_leveler ?? 0.35) * 100)}%`;
+  $("sl-deplosive").value = tone.de_plosive ?? 0.35;
+  $("val-deplosive").textContent = `${Math.round((tone.de_plosive ?? 0.35) * 100)}%`;
+  $("sl-dereverb").value = tone.de_reverb ?? 0.0;
+  $("val-dereverb").textContent = `${Math.round((tone.de_reverb ?? 0.0) * 100)}%`;
   $("sl-comp").value = tone.compressor_amount;
   $("val-comp").textContent = `${Math.round(tone.compressor_amount * 100)}%`;
+  $("sl-sat").value = tone.saturation ?? 0.08;
+  $("val-sat").textContent = `${Math.round((tone.saturation ?? 0.08) * 100)}%`;
+  $("sl-deharsh").value = tone.de_harsh ?? 0.20;
+  $("val-deharsh").textContent = `${Math.round((tone.de_harsh ?? 0.20) * 100)}%`;
+  $("sl-air").value = tone.air_amount ?? 0.15;
+  $("val-air").textContent = `${Math.round((tone.air_amount ?? 0.15) * 100)}%`;
 
   $("sl-eq-low").value = tone.eq_low_db;
   $("val-eq-low").textContent = `${tone.eq_low_db > 0 ? "+" : ""}${tone.eq_low_db.toFixed(1)}`;
+  $("sl-eq-lowmid").value = tone.eq_low_mid_db ?? -1.5;
+  $("val-eq-lowmid").textContent = `${(tone.eq_low_mid_db ?? -1.5) > 0 ? "+" : ""}${(tone.eq_low_mid_db ?? -1.5).toFixed(1)}`;
   $("sl-eq-mid").value = tone.eq_mid_db;
   $("val-eq-mid").textContent = `${tone.eq_mid_db > 0 ? "+" : ""}${tone.eq_mid_db.toFixed(1)}`;
+  $("sl-eq-pres").value = tone.eq_presence_db ?? 1.5;
+  $("val-eq-pres").textContent = `${(tone.eq_presence_db ?? 1.5) > 0 ? "+" : ""}${(tone.eq_presence_db ?? 1.5).toFixed(1)}`;
   $("sl-eq-high").value = tone.eq_high_db;
   $("val-eq-high").textContent = `${tone.eq_high_db > 0 ? "+" : ""}${tone.eq_high_db.toFixed(1)}`;
 
@@ -546,6 +570,30 @@ async function openRecordingsDrawer() {
     const btns = document.createElement("div");
     btns.className = "row-inline";
     const fileUrl = `/api/recordings/${encodeURIComponent(r.filename)}`;
+    if (r.filename.toLowerCase().endsWith(".wav")) {
+      const masterBtn = document.createElement("button");
+      masterBtn.className = "btn sm green-soft";
+      masterBtn.textContent = "✨ Studio Master";
+      masterBtn.title = "Lọc AI GTCRN + cắt hơi thở + Match EQ + chuẩn -16 LUFS";
+      masterBtn.onclick = async () => {
+        masterBtn.disabled = true;
+        masterBtn.textContent = "Đang xử lý...";
+        try {
+          const mr = await fetch(`${fileUrl}/enhance`, { method: "POST" });
+          const md = await mr.json();
+          if (!mr.ok) throw new Error(md.detail || "Không thể xử lý Studio Master");
+          await openRecordingsDrawer();
+          showBannerError(
+            `✨ Đã tạo ${md.filename} — cắt ${md.breaths_found} tiếng thở · Trước: ${md.before.summary} → Sau: ${md.after.summary}`
+          );
+        } catch (e) {
+          showBannerError(`Lỗi Studio Master: ${e.message}`);
+          masterBtn.disabled = false;
+          masterBtn.textContent = "✨ Studio Master";
+        }
+      };
+      btns.append(masterBtn);
+    }
     const finderBtn = document.createElement("button");
     finderBtn.className = "btn sm amber-soft";
     finderBtn.textContent = "Mở Finder";
@@ -678,6 +726,75 @@ function wireUI() {
   };
 
   // Topbar actions
+  function setAbBypass(active) {
+    if (!studioState) return;
+    if (studioState.bypass_ab === active) return;
+    studioState.bypass_ab = active;
+    const btn = $("btn-ab-hold");
+    btn.className = `btn ${active ? "ab-active" : ""}`;
+    btn.textContent = active ? "B: ĐANG NGHE GỐC" : "B: Nghe gốc";
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "patch", payload: { bypass_ab: active } }));
+    } else {
+      sendPatch({ bypass_ab: active });
+    }
+  }
+
+  const abBtn = $("btn-ab-hold");
+  abBtn.addEventListener("pointerdown", () => setAbBypass(true));
+  abBtn.addEventListener("pointerup", () => setAbBypass(false));
+  abBtn.addEventListener("pointerleave", () => setAbBypass(false));
+  abBtn.addEventListener("pointercancel", () => setAbBypass(false));
+
+  function renderVoiceHealth(analysis) {
+    const box = $("voice-health-box");
+    if (!analysis) { box.classList.add("hidden"); return; }
+    box.classList.remove("hidden");
+    $("voice-diag-text").textContent = `Chẩn đoán AI: ${analysis.summary}`;
+    const pills = $("voice-health-pills");
+    pills.textContent = "";
+    const labels = [
+      ["noise", "Ồn"],
+      ["room", "Phòng"],
+      ["evenness", "Đều"],
+      ["loudness", "Âm lượng"],
+      ["peaks", "Peak"],
+    ];
+    for (const [k, name] of labels) {
+      const item = analysis.health?.[k];
+      if (!item) continue;
+      const span = document.createElement("span");
+      const cls = item.score >= 80 ? "good" : item.score >= 55 ? "warn" : "bad";
+      span.className = `h-pill ${cls}`;
+      span.textContent = `${name}: ${item.label}`;
+      pills.appendChild(span);
+    }
+  }
+
+  $("btn-auto-enhance").onclick = async () => {
+    const btn = $("btn-auto-enhance");
+    btn.disabled = true;
+    btn.textContent = "Đang quét giọng...";
+    try {
+      const res = await fetch("/api/voice/auto-enhance", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Không thể phân tích giọng");
+      renderVoiceHealth(data.analysis);
+      if (data.state) {
+        studioState = data.state;
+        renderState();
+      }
+      if (!data.applied) {
+        showBannerError("Hãy nói bình thường vào micro 3–4 giây rồi bấm ✨ Auto-Enhance lại.");
+      }
+    } catch (e) {
+      showBannerError(`Lỗi Auto-Enhance: ${e.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "✨ Auto-Enhance";
+    }
+  };
+
   $("btn-talk").onclick = () => {
     if (!studioState) return;
     studioState.talk_mode = !studioState.talk_mode;
@@ -779,7 +896,7 @@ function wireUI() {
   $("solo-vocal").onclick = () => { if (!studioState) return; const s = studioState.config.mixer.solo_channel === "vocal" ? "none" : "vocal"; studioState.config.mixer.solo_channel = s; sendPatch({ mixer: { solo_channel: s } }); renderState(); };
   $("solo-music").onclick = () => { if (!studioState) return; const s = studioState.config.mixer.solo_channel === "music" ? "none" : "music"; studioState.config.mixer.solo_channel = s; sendPatch({ mixer: { solo_channel: s } }); renderState(); };
 
-  // Voice isolation & Tone sliders
+  // Voice isolation & Studio Voice sliders
   $("btn-voice-only").onclick = () => {
     if (!studioState) return;
     const next = !(studioState.config.tone.voice_only_filter !== false);
@@ -787,12 +904,35 @@ function wireUI() {
     sendPatch({ tone: { voice_only_filter: next } });
     renderState();
   };
+  $("btn-dehum").onclick = () => {
+    if (!studioState) return;
+    const next = !(studioState.config.tone.de_hum !== false);
+    studioState.config.tone.de_hum = next;
+    sendPatch({ tone: { de_hum: next } });
+    renderState();
+  };
+  document.querySelectorAll("#voice-styles .seg-btn").forEach((b) => {
+    b.onclick = () => {
+      if (!studioState) return;
+      studioState.config.tone.voice_style = b.dataset.vstyle;
+      sendPatch({ tone: { voice_style: b.dataset.vstyle } });
+      renderState();
+    };
+  });
   bindSlider("sl-gain", (v) => { studioState.config.tone.input_gain_db = v; $("val-gain").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`; sendPatch({ tone: { input_gain_db: v } }); });
   bindSlider("sl-denoise", (v) => { studioState.config.tone.noise_reduction = v; $("val-denoise").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { noise_reduction: v } }); });
   bindSlider("sl-gate", (v) => { studioState.config.tone.gate_threshold_db = v; $("val-gate").textContent = `${Math.round(v)} dB`; sendPatch({ tone: { gate_threshold_db: v } }); });
+  bindSlider("sl-leveler", (v) => { studioState.config.tone.auto_leveler = v; $("val-leveler").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { auto_leveler: v } }); });
+  bindSlider("sl-deplosive", (v) => { studioState.config.tone.de_plosive = v; $("val-deplosive").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { de_plosive: v } }); });
+  bindSlider("sl-dereverb", (v) => { studioState.config.tone.de_reverb = v; $("val-dereverb").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { de_reverb: v } }); });
   bindSlider("sl-comp", (v) => { studioState.config.tone.compressor_amount = v; $("val-comp").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { compressor_amount: v } }); });
+  bindSlider("sl-sat", (v) => { studioState.config.tone.saturation = v; $("val-sat").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { saturation: v } }); });
+  bindSlider("sl-deharsh", (v) => { studioState.config.tone.de_harsh = v; $("val-deharsh").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { de_harsh: v } }); });
+  bindSlider("sl-air", (v) => { studioState.config.tone.air_amount = v; $("val-air").textContent = `${Math.round(v * 100)}%`; sendPatch({ tone: { air_amount: v } }); });
   bindSlider("sl-eq-low", (v) => { studioState.config.tone.eq_low_db = v; $("val-eq-low").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}`; sendPatch({ tone: { eq_low_db: v } }); });
+  bindSlider("sl-eq-lowmid", (v) => { studioState.config.tone.eq_low_mid_db = v; $("val-eq-lowmid").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}`; sendPatch({ tone: { eq_low_mid_db: v } }); });
   bindSlider("sl-eq-mid", (v) => { studioState.config.tone.eq_mid_db = v; $("val-eq-mid").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}`; sendPatch({ tone: { eq_mid_db: v } }); });
+  bindSlider("sl-eq-pres", (v) => { studioState.config.tone.eq_presence_db = v; $("val-eq-pres").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}`; sendPatch({ tone: { eq_presence_db: v } }); });
   bindSlider("sl-eq-high", (v) => { studioState.config.tone.eq_high_db = v; $("val-eq-high").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}`; sendPatch({ tone: { eq_high_db: v } }); });
 
   // Auto-Tune
@@ -846,6 +986,10 @@ function wireUI() {
     if (e.code === "Space") { e.preventDefault(); $("btn-play").click(); }
     else if (e.key.toLowerCase() === "t") { e.preventDefault(); $("btn-talk").click(); }
     else if (e.key.toLowerCase() === "r") { e.preventDefault(); $("btn-record").click(); }
+    else if (e.key.toLowerCase() === "b") { e.preventDefault(); setAbBypass(true); }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.key.toLowerCase() === "b") { setAbBypass(false); }
   });
 }
 

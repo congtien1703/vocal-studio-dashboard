@@ -106,12 +106,19 @@ class StudioAudioEngine:
         self._config: ModeConfig = self.presets.get_mode(self._active_mode)
         self._bpm: float = 120.0
         self._talk_mode: bool = False
+        self._bypass_ab: bool = False
         self._track_key: str | None = None
         self._track_scale: str | None = None
         if self._config.auto_tune.plugin_path:
             if not self.dsp.set_plugin(self._config.auto_tune.plugin_path):
                 self._config.auto_tune.plugin_path = None
-        self.dsp.update_config(self._config, self._bpm, self._talk_mode)
+        self.dsp.update_config(self._config, self._bpm, self._talk_mode, self._bypass_ab)
+
+        # Rolling 4-second raw mic capture ring for 1-click Auto-Enhance voice analysis
+        self._raw_cap_len = sample_rate * 4
+        self._raw_cap_buf = np.zeros(self._raw_cap_len, dtype=np.float32)
+        self._raw_cap_pos = 0
+        self._raw_cap_filled = 0
 
         # Track playback state
         self._music_pcm: np.ndarray | None = None
@@ -145,6 +152,10 @@ class StudioAudioEngine:
         return self._talk_mode
 
     @property
+    def bypass_ab(self) -> bool:
+        return self._bypass_ab
+
+    @property
     def routing_status(self) -> RoutingStatus:
         return self._routing_status
 
@@ -163,7 +174,7 @@ class StudioAudioEngine:
             if self._config.auto_tune.plugin_path != self.dsp._external_plugin_path:
                 if not self.dsp.set_plugin(self._config.auto_tune.plugin_path):
                     self._config.auto_tune.plugin_path = None
-            self.dsp.update_config(self._config, self._bpm, self._talk_mode)
+            self.dsp.update_config(self._config, self._bpm, self._talk_mode, self._bypass_ab)
             return self._config
 
     def reset_mode(self, mode: ModeName) -> ModeConfig:
@@ -174,12 +185,13 @@ class StudioAudioEngine:
                 self._apply_track_context_unlocked()
                 if self._config.auto_tune.plugin_path != self.dsp._external_plugin_path:
                     self.dsp.set_plugin(self._config.auto_tune.plugin_path)
-                self.dsp.update_config(self._config, self._bpm, self._talk_mode)
+                self.dsp.update_config(self._config, self._bpm, self._talk_mode, self._bypass_ab)
             return self._config if self._active_mode == mode else cfg
 
     def update_params(self, patch: dict[str, Any]) -> ModeConfig:
         patch = dict(patch)
         talk = patch.pop("talk_mode", None)
+        bypass_ab = patch.pop("bypass_ab", None)
         bpm = patch.pop("bpm", None)
         with self._lock:
             # Validate config patch BEFORE mutating any engine state
@@ -190,6 +202,8 @@ class StudioAudioEngine:
             self._config = new_cfg
             if talk is not None:
                 self._talk_mode = bool(talk)
+            if bypass_ab is not None:
+                self._bypass_ab = bool(bypass_ab)
             if bpm is not None:
                 self._bpm = max(40.0, min(240.0, float(bpm)))
             at_patch = patch.get("auto_tune")
@@ -198,7 +212,7 @@ class StudioAudioEngine:
                     self._track_key = self._config.auto_tune.key
                 if "scale" in at_patch:
                     self._track_scale = self._config.auto_tune.scale
-            self.dsp.update_config(self._config, self._bpm, self._talk_mode)
+            self.dsp.update_config(self._config, self._bpm, self._talk_mode, self._bypass_ab)
             return self._config
 
     def set_track_musical_context(self, bpm: float, key: str, scale: str) -> None:
@@ -207,7 +221,18 @@ class StudioAudioEngine:
             self._track_key = key
             self._track_scale = scale
             self._apply_track_context_unlocked()
-            self.dsp.update_config(self._config, self._bpm, self._talk_mode)
+            self.dsp.update_config(self._config, self._bpm, self._talk_mode, self._bypass_ab)
+
+    def get_recent_mic_samples(self, seconds: float = 4.0) -> np.ndarray:
+        n_want = min(self._raw_cap_len, max(0, int(seconds * self.sample_rate)))
+        avail = min(self._raw_cap_filled, n_want)
+        if avail <= 0:
+            return np.zeros(0, dtype=np.float32)
+        pos = self._raw_cap_pos
+        start = (pos - avail) % self._raw_cap_len
+        if start < pos:
+            return self._raw_cap_buf[start:pos].copy()
+        return np.concatenate([self._raw_cap_buf[start:], self._raw_cap_buf[:pos]]).copy()
 
     def list_devices(self) -> AudioDevicesResponse:
         if self.dry_run:
@@ -543,6 +568,17 @@ class StudioAudioEngine:
         _status: sd.CallbackFlags,
     ) -> None:
         mono_in = indata[:, 0] if indata.ndim > 1 else indata
+        # Store raw mic audio into rolling 4s ring for 1-click Auto-Enhance
+        n = mono_in.size
+        if 0 < n <= self._raw_cap_len:
+            p = self._raw_cap_pos
+            first = min(n, self._raw_cap_len - p)
+            self._raw_cap_buf[p : p + first] = mono_in[:first]
+            rem = n - first
+            if rem > 0:
+                self._raw_cap_buf[0:rem] = mono_in[first:]
+            self._raw_cap_pos = (p + n) % self._raw_cap_len
+            self._raw_cap_filled = min(self._raw_cap_len, self._raw_cap_filled + n)
         vocal_stereo, pitch = self.dsp.process_block(mono_in)
         self._vocal_ring.write(vocal_stereo)
         self._vocal_vu = self._rms_vu(vocal_stereo)
@@ -604,4 +640,5 @@ class StudioAudioEngine:
             is_recording=self.recorder.is_recording,
             record_sec=round(self.recorder.elapsed_sec, 1),
             talk_mode=self._talk_mode,
+            bypass_ab=self._bypass_ab,
         )

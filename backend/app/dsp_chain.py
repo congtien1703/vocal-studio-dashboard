@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.signal import butter, iirnotch, sosfilt, sosfilt_zi, tf2sos
 from pedalboard import (
     Chorus,
     Compressor,
@@ -23,6 +24,153 @@ from app.models import ModeConfig, PitchTelemetry
 from app.music_theory import bpm_to_delay_ms, quantize_pitch_to_scale
 from app.plugin_scanner import load_audio_plugin
 from app.presets import default_mode_config
+
+
+VOICE_STYLE_OFFSETS: dict[str, dict[str, float]] = {
+    "neutral": {"low": 0.0, "low_mid": 0.0, "mid": 0.0, "presence": 0.0, "high": 0.0, "air": 0.0, "sat": 0.0},
+    "broadcast": {"low": 2.2, "low_mid": -1.5, "mid": 0.5, "presence": 1.8, "high": 0.5, "air": 0.08, "sat": 0.10},
+    "warm": {"low": 2.0, "low_mid": 0.5, "mid": 0.0, "presence": 0.5, "high": -0.8, "air": 0.0, "sat": 0.14},
+    "crisp": {"low": -0.8, "low_mid": -2.0, "mid": 0.8, "presence": 2.4, "high": 1.5, "air": 0.16, "sat": 0.04},
+    "clear": {"low": -0.5, "low_mid": -1.8, "mid": 1.0, "presence": 2.0, "high": 1.2, "air": 0.18, "sat": 0.05},
+    "dense": {"low": 1.4, "low_mid": -0.8, "mid": 1.5, "presence": 1.5, "high": 1.0, "air": 0.10, "sat": 0.14},
+}
+
+
+class _DeHumFilter:
+    """Zero-latency cascaded 50/100/150 Hz notch filter removing AC electrical hum."""
+
+    def __init__(self, sample_rate: int = 48000, base_hz: float = 50.0) -> None:
+        sections = []
+        nyq = sample_rate * 0.5
+        for harmonic in (1, 2, 3):
+            freq = base_hz * harmonic
+            if 20.0 < freq < nyq * 0.9:
+                b, a = iirnotch(freq, Q=22.0, fs=sample_rate)
+                sections.append(tf2sos(b, a))
+        self._sos = np.vstack(sections) if sections else None
+        self._zi = (
+            np.zeros((self._sos.shape[0], 2), dtype=np.float64)
+            if self._sos is not None
+            else None
+        )
+
+    def process(self, x: np.ndarray, enabled: bool) -> np.ndarray:
+        if not enabled or self._sos is None or self._zi is None or x.size == 0:
+            return x
+        y, self._zi = sosfilt(self._sos, x.astype(np.float64), zi=self._zi)
+        return y.astype(np.float32)
+
+
+class _DePlosiveFilter:
+    """Real-time sub-130 Hz transient pop (p/b) suppressor that preserves normal vocal warmth."""
+
+    def __init__(self, sample_rate: int = 48000) -> None:
+        self._sos_low = butter(2, 130.0, btype="lowpass", fs=sample_rate, output="sos")
+        self._sos_high = butter(2, 130.0, btype="highpass", fs=sample_rate, output="sos")
+        self._zi_low = np.zeros((self._sos_low.shape[0], 2), dtype=np.float64)
+        self._zi_high = np.zeros((self._sos_high.shape[0], 2), dtype=np.float64)
+        self._gain = 1.0
+
+    def process(self, x: np.ndarray, amount: float) -> np.ndarray:
+        if amount <= 0.01 or x.size == 0:
+            return x
+        x64 = x.astype(np.float64)
+        low, self._zi_low = sosfilt(self._sos_low, x64, zi=self._zi_low)
+        high, self._zi_high = sosfilt(self._sos_high, x64, zi=self._zi_high)
+        low32 = low.astype(np.float32)
+        high32 = high.astype(np.float32)
+
+        low_rms = float(np.sqrt(float(np.dot(low32, low32)) / float(x.size) + 1e-12))
+        high_rms = float(np.sqrt(float(np.dot(high32, high32)) / float(x.size) + 1e-12))
+
+        # Plosives produce massive sub-130Hz spikes relative to vocal body/consonants
+        ratio = low_rms / (high_rms + 1e-4)
+        if low_rms > 0.025 and ratio > 1.35:
+            excess = min(1.0, (ratio - 1.35) / 2.2)
+            target_gain = max(0.10, 1.0 - amount * excess * 0.90)
+        else:
+            target_gain = 1.0
+
+        alpha = 0.72 if target_gain < self._gain else 0.22
+        next_gain = self._gain + (target_gain - self._gain) * alpha
+        curve = np.linspace(self._gain, next_gain, x.size, dtype=np.float32)
+        self._gain = float(next_gain)
+        return (high32 + low32 * curve).astype(np.float32)
+
+
+class _DeReverbFilter:
+    """Zero-latency room-tail reducer using fast vs slow speech envelope tracking."""
+
+    def __init__(self, sample_rate: int = 48000) -> None:
+        self._sr = sample_rate
+        self._fast_env = 0.0
+        self._slow_env = 0.0
+        self._gain = 1.0
+
+    def process(self, x: np.ndarray, amount: float) -> np.ndarray:
+        if amount <= 0.01 or x.size == 0:
+            return x
+        rms = float(np.sqrt(float(np.dot(x, x)) / float(x.size) + 1e-12))
+        dt = float(x.size) / float(self._sr)
+        a_fast = 1.0 - float(np.exp(-dt / 0.015))
+        a_slow = 1.0 - float(np.exp(-dt / 0.220))
+        self._fast_env += (rms - self._fast_env) * a_fast
+        if rms > self._slow_env:
+            self._slow_env += (rms - self._slow_env) * a_fast
+        else:
+            self._slow_env += (rms - self._slow_env) * a_slow
+
+        # When direct speech drops below decaying room tail, gently pull down the tail
+        if self._slow_env > 0.008 and self._fast_env < self._slow_env * 0.72:
+            tail_ratio = self._fast_env / (self._slow_env + 1e-6)
+            target_gain = max(0.25, 1.0 - amount * (0.72 - tail_ratio) * 1.15)
+        else:
+            target_gain = 1.0
+
+        next_gain = self._gain + (target_gain - self._gain) * 0.35
+        curve = np.linspace(self._gain, next_gain, x.size, dtype=np.float32)
+        self._gain = float(next_gain)
+        return (x * curve).astype(np.float32)
+
+
+class _AutoLeveler:
+    """Broadcast vocal rider (AGC) targeting -18 dBFS; freezes on silence to avoid pumping noise."""
+
+    def __init__(self, sample_rate: int = 48000) -> None:
+        self._sr = sample_rate
+        self._gain = 1.0
+
+    def process(self, x: np.ndarray, amount: float) -> np.ndarray:
+        if amount <= 0.01 or x.size == 0:
+            return x
+        rms = float(np.sqrt(float(np.dot(x, x)) / float(x.size) + 1e-12))
+        # Freeze gain during silence/room floor (< -38 dBFS) so tails and room noise are never lifted
+        if rms < 0.0125:
+            target_gain = 1.0 + (self._gain - 1.0) * 0.90
+        else:
+            target_rms = 0.125  # ~ -18 dBFS studio broadcast target
+            desired = target_rms / rms
+            # Blend between 1.0 and desired based on amount, clamped to [-9 dB, +10 dB]
+            desired = max(0.35, min(3.16, desired))
+            target_gain = 1.0 + (desired - 1.0) * amount
+
+        dt = float(x.size) / float(self._sr)
+        tau = 0.08 if target_gain < self._gain else 0.35
+        alpha = 1.0 - float(np.exp(-dt / tau))
+        next_gain = self._gain + (target_gain - self._gain) * alpha
+        curve = np.linspace(self._gain, next_gain, x.size, dtype=np.float32)
+        self._gain = float(next_gain)
+        return (x * curve).astype(np.float32)
+
+
+def _apply_analog_warmth(x: np.ndarray, amount: float) -> np.ndarray:
+    """Soft tube/tape harmonic saturation with automatic level compensation."""
+    if amount <= 0.01 or x.size == 0:
+        return x
+    drive = 1.0 + amount * 2.4
+    # Asymmetric soft saturation adds subtle warm 2nd + 3rd harmonics
+    saturated = np.tanh(x * drive + 0.06 * amount * (x * x)) / np.tanh(drive)
+    return ((1.0 - amount * 0.55) * x + (amount * 0.55) * saturated).astype(np.float32)
 
 
 class _HysteresisNoiseGate:
@@ -386,15 +534,18 @@ def _detect_pitch_autocorr(buf: np.ndarray, sr: int) -> float:
 class VocalDspChain:
     def __init__(self, sample_rate: int = 48000) -> None:
         self.sample_rate = sample_rate
-        self._snapshot: tuple[ModeConfig, float, bool] = (
+        self._snapshot: tuple[ModeConfig, float, bool, bool] = (
             default_mode_config("hat_live"),
             120.0,
+            False,
             False,
         )
         self._applied_version = 0
         self._pending_version = 1
         self._fx_env = 1.0  # Smooth 0..1 envelope for click-free Talk/Sing toggle
         self._was_talk_mode = False
+        self._raw_rms_ema = 0.05
+        self._proc_rms_ema = 0.05
 
         # Rolling pitch buffer (1024 samples ~= 21.3ms at 48kHz)
         self._pitch_ring = np.zeros(1024, dtype=np.float32)
@@ -403,10 +554,14 @@ class VocalDspChain:
         # Persistent pedalboard instances updated in-place (zero allocation per block)
         self._hpf = HighpassFilter(cutoff_frequency_hz=100.0)
         self._hpf_board = Pedalboard([self._hpf])
+        self._de_hum = _DeHumFilter(sample_rate=sample_rate, base_hz=50.0)
+        self._de_plosive = _DePlosiveFilter(sample_rate=sample_rate)
+        self._de_reverb = _DeReverbFilter(sample_rate=sample_rate)
         self._neural_isolator = _NeuralVoiceIsolator(sample_rate=sample_rate)
         self._denoiser = _AdaptiveDenoiser()
         self._voice_isolator = _WebRtcVoiceIsolator(sample_rate=sample_rate)
         self._gate = _HysteresisNoiseGate(sample_rate=sample_rate)
+        self._leveler = _AutoLeveler(sample_rate=sample_rate)
         self._gain = Gain(gain_db=4.5)
         self._gain_board = Pedalboard([self._gain])
 
@@ -414,26 +569,34 @@ class VocalDspChain:
         self._external_plugin: Any | None = None
         self._external_plugin_path: str | None = None
 
-        self._eq_low = LowShelfFilter(cutoff_frequency_hz=140.0, gain_db=0.0)
-        self._eq_mud = PeakFilter(cutoff_frequency_hz=380.0, gain_db=-2.0, q=1.2)
-        self._eq_mid = PeakFilter(cutoff_frequency_hz=2500.0, gain_db=2.0, q=1.1)
-        self._eq_high = HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.5)
+        # 5-Band Studio Voice EQ + Air + De-Harsh + De-Esser + Comp + Limiter
+        self._eq_low = LowShelfFilter(cutoff_frequency_hz=160.0, gain_db=0.0)
+        self._eq_mud = PeakFilter(cutoff_frequency_hz=400.0, gain_db=-1.5, q=1.2)
+        self._eq_mid = PeakFilter(cutoff_frequency_hz=1100.0, gain_db=1.0, q=1.0)
+        self._eq_presence = PeakFilter(cutoff_frequency_hz=3200.0, gain_db=1.5, q=1.1)
+        self._eq_high = HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=2.0)
+        self._eq_air = HighShelfFilter(cutoff_frequency_hz=10500.0, gain_db=0.8)
+        self._deharsh = PeakFilter(cutoff_frequency_hz=3500.0, gain_db=-1.0, q=2.2)
         self._deesser = PeakFilter(cutoff_frequency_hz=6800.0, gain_db=-1.5, q=2.5)
         self._comp = Compressor(threshold_db=-18.0, ratio=3.0, attack_ms=8.0, release_ms=80.0)
         self._makeup_gain = Gain(gain_db=3.5)
-        self._limiter = Limiter(threshold_db=-2.0, release_ms=80.0)
+        self._limiter = Limiter(threshold_db=-1.5, release_ms=70.0)
         self._tone_board = Pedalboard(
             [
                 self._eq_low,
                 self._eq_mud,
                 self._eq_mid,
+                self._eq_presence,
                 self._eq_high,
+                self._eq_air,
+                self._deharsh,
                 self._deesser,
                 self._comp,
                 self._makeup_gain,
                 self._limiter,
             ]
         )
+        self._effective_sat = 0.08
 
         # True Vang So Karaoke Parallel FX Buses:
         # 1. Echo Bus (warm band-limited stereo repeat delay, 220ms default or BPM-synced)
@@ -480,24 +643,34 @@ class VocalDspChain:
         return True
 
     def update_config(
-        self, config: ModeConfig, bpm: float, talk_mode: bool = False
+        self,
+        config: ModeConfig,
+        bpm: float,
+        talk_mode: bool = False,
+        bypass_ab: bool = False,
     ) -> None:
         cfg_copy = config.model_copy(deep=True)
         clamped_bpm = max(40.0, min(240.0, float(bpm)))
-        self._snapshot = (cfg_copy, clamped_bpm, bool(talk_mode))
+        self._snapshot = (cfg_copy, clamped_bpm, bool(talk_mode), bool(bypass_ab))
         self._pending_version += 1
 
     def _apply_params(self, cfg: ModeConfig, bpm: float, talk_mode: bool) -> None:
         t = cfg.tone
         s = cfg.space
+        style = VOICE_STYLE_OFFSETS.get(t.voice_style, VOICE_STYLE_OFFSETS["neutral"])
 
         self._gain.gain_db = t.input_gain_db
         self._hpf.cutoff_frequency_hz = t.highpass_hz
 
-        self._eq_low.gain_db = t.eq_low_db
-        self._eq_mid.gain_db = t.eq_mid_db
-        self._eq_high.gain_db = t.eq_high_db
-        self._deesser.gain_db = -6.0 * t.deesser_amount
+        self._eq_low.gain_db = max(-12.0, min(12.0, t.eq_low_db + style["low"]))
+        self._eq_mud.gain_db = max(-12.0, min(12.0, t.eq_low_mid_db + style["low_mid"]))
+        self._eq_mid.gain_db = max(-12.0, min(12.0, t.eq_mid_db + style["mid"]))
+        self._eq_presence.gain_db = max(-12.0, min(12.0, t.eq_presence_db + style["presence"]))
+        self._eq_high.gain_db = max(-12.0, min(12.0, t.eq_high_db + style["high"]))
+        self._eq_air.gain_db = max(0.0, min(8.0, (t.air_amount + style["air"]) * 6.0))
+        self._deharsh.gain_db = -5.5 * t.de_harsh
+        self._deesser.gain_db = -6.5 * t.deesser_amount
+        self._effective_sat = min(1.0, max(0.0, t.saturation + style["sat"]))
 
         self._comp.threshold_db = -12.0 - 14.0 * t.compressor_amount
         self._comp.ratio = 1.8 + 4.0 * t.compressor_amount
@@ -539,13 +712,27 @@ class VocalDspChain:
         if n == 0:
             return np.zeros((0, 2), dtype=np.float32), PitchTelemetry(bypassed=True)
 
-        cfg, bpm, talk_mode = self._snapshot
+        cfg, bpm, talk_mode, bypass_ab = self._snapshot
         ver = self._pending_version
         if ver != self._applied_version:
             self._apply_params(cfg, bpm, talk_mode)
             self._applied_version = ver
 
+        raw_rms = float(np.sqrt(float(np.dot(x, x)) / float(n) + 1e-12))
+        if raw_rms > 0.005:
+            self._raw_rms_ema = 0.92 * self._raw_rms_ema + 0.08 * raw_rms
+
+        if bypass_ab:
+            # Loudness-matched A/B Original comparison (Hold B)
+            match_gain = max(0.5, min(4.0, self._proc_rms_ema / max(self._raw_rms_ema, 1e-4)))
+            raw_matched = np.clip(x * match_gain, -0.98, 0.98).astype(np.float32)
+            out = np.stack([raw_matched, raw_matched], axis=1)
+            return out, PitchTelemetry(bypassed=True)
+
         hp = self._hpf_board(x, self.sample_rate, reset=False)
+        hp = self._de_hum.process(hp, cfg.tone.de_hum)
+        hp = self._de_plosive.process(hp, cfg.tone.de_plosive)
+
         use_neural = cfg.tone.voice_only_filter and self._neural_isolator.available
         if use_neural:
             # At >=35% noise reduction, output 100% pure GTCRN voice so raw room/broadband noise never bleeds back in
@@ -557,6 +744,9 @@ class VocalDspChain:
             denoised = self._neural_isolator.process(hp, neural_strength)
         else:
             denoised = self._denoiser.process(hp, cfg.tone.noise_reduction)
+
+        if cfg.tone.de_reverb > 0.01:
+            denoised = self._de_reverb.process(denoised, cfg.tone.de_reverb)
 
         at = cfg.auto_tune
         at_active = at.enabled and not talk_mode
@@ -580,7 +770,8 @@ class VocalDspChain:
         else:
             isolated = denoised
         gated = self._gate.process(isolated, cfg.tone.gate_threshold_db)
-        pre = self._gain_board(gated, self.sample_rate, reset=False)
+        leveled = self._leveler.process(gated, cfg.tone.auto_leveler)
+        pre = self._gain_board(leveled, self.sample_rate, reset=False)
 
         # Smooth per-sample envelope for click-free Talk <-> Sing transitions (~25ms)
         target_env = 0.0 if talk_mode else 1.0
@@ -636,7 +827,11 @@ class VocalDspChain:
                 wet_ratio = (1.0 - 0.45 * at.humanize) * env_curve
                 pitched = (wet_ratio * wet + (1.0 - wet_ratio) * pre).astype(np.float32)
 
-        toned = self._tone_board(pitched, self.sample_rate, reset=False)
+        warm = _apply_analog_warmth(pitched, self._effective_sat)
+        toned = self._tone_board(warm, self.sample_rate, reset=False)
+        proc_rms = float(np.sqrt(float(np.dot(toned, toned)) / float(n) + 1e-12))
+        if proc_rms > 0.005:
+            self._proc_rms_ema = 0.92 * self._proc_rms_ema + 0.08 * proc_rms
         dry_stereo = np.stack([toned, toned], axis=0)
 
         if talk_mode:

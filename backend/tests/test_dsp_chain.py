@@ -47,9 +47,9 @@ def test_talk_mode_does_not_blast_stale_speech_into_reverb_when_resuming_sing():
     for _ in range(40):
         chain.process_block(speech)
 
-    # Pause ~80ms (15 blocks) to flush neural GTCRN resampler/STFT pipeline, then switch back to sing mode
+    # Pause ~106ms (20 blocks) to flush neural GTCRN 1536-sample FIFO + gate release, then switch back to sing mode
     silence = np.zeros(256, dtype=np.float32)
-    for _ in range(15):
+    for _ in range(20):
         chain.process_block(silence)
     chain.update_config(cfg, bpm=120.0, talk_mode=False)
     tail_peak = 0.0

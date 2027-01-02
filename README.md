@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/AI%20Denoiser-sherpa--onnx%20GTCRN%20(-43dB)-6366F1?style=flat-square" alt="GTCRN Neural Voice Isolation" />
   <img src="https://img.shields.io/badge/Audio-CoreAudio%20%2B%20Pedalboard%20AU%2FVST3-3B82F6?style=flat-square" alt="CoreAudio Pedalboard" />
   <img src="https://img.shields.io/badge/UI-Native%20Cocoa%20WKWebView%20(Zero%20Electron)-14B8A6?style=flat-square" alt="Zero Electron" />
-  <img src="https://img.shields.io/badge/Tests-34%2F34%20Passing-10B981?style=flat-square" alt="Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-39%2F39%20Passing-10B981?style=flat-square" alt="Tests Passing" />
 </p>
 
 <p align="center">
@@ -34,7 +34,9 @@
 
 Turn any USB microphone on macOS into a **low-latency studio vocal chain, AI noise-cancelling livestream mixer, and YouTube karaoke booth** — with **zero Electron bloat**, **zero browser tabs**, and **zero paid plugins required**.
 
-- **Real-Time AI Neural Voice Isolation (`sherpa-onnx` GTCRN):** Embedded 535 KB streaming neural model (`gtcrn_simple.onnx`) removes **-43.3 dB** of fan noise, keyboard clicks, traffic, and background chatter in **~2.2 ms/block** while keeping natural human vocal timbre intact.
+- **Real-Time AI Neural Voice Isolation (`sherpa-onnx` GTCRN) & Studio Voice DSP:** Embedded 535 KB streaming neural model (`gtcrn_simple.onnx`) removes **-43.3 dB** of fan/room/keyboard noise in **~2.2 ms/block**, paired with **De-Hum (50/100/150 Hz)**, **De-Plosive**, **De-Reverb**, **Auto-Leveler**, **5-Band Studio EQ**, **Analog Warmth**, **De-Harsh**, **Air**, and **6 Voice Styles** (`Neutral`, `Broadcast`, `Warm`, `Crisp`, `Clear`, `Dense`).
+- **1-Click `✨ Auto-Enhance` & Loudness-Matched `B: Hold Original` A/B:** Analyzes 4 seconds of your voice & room into 5 health metrics (`Noise`, `Room`, `Evenness`, `Loudness`, `Peaks`) + 7-band tone balance, diagnoses issues in plain Vietnamese, and auto-dials every DSP knob. Hold `B` anytime for loudness-matched raw A/B comparison.
+- **Offline `✨ Studio Master` for Recordings:** One-click post-recording mastering in the Recordings drawer runs GTCRN cleanup, automatic breath attenuation (`breaths_found`), 7-band Studio Voice Match EQ, analog warmth, and `-16 LUFS / -1 dBTP` loudness normalization.
 - **Auto-Tune Synced to YouTube BPM & Musical Key:** Search YouTube or paste any link (`watch`, `youtu.be`, `shorts`, `live`). The built-in `numpy + scipy` analyzer detects **BPM** and **Key/Scale (Major/Minor)**, locks pitch correction to the song's key, and syncs Echo/Delay timing automatically.
 - **Parallel Karaoke "Vang Số" Vocal FX Chain:** True parallel stereo **BPM Echo** + **22 ms Pre-Delayed Hall/Plate Reverb** + subtle **Stereo Chorus** keeps your voice crisp and upfront while wrapping it in lush studio space — plus instant **Sing ↔ Talk (`T`)** transition with smooth tail fade-out.
 - **Native macOS AU / VST3 Plugin Host:** Load free macOS plugins like **Auburn Sounds Graillon Free** or **Melda MAutoPitch** directly via Spotify's `pedalboard`, or run the built-in zero-lookahead pitch shifter out of the box.
@@ -123,6 +125,7 @@ Double-click **`Vocal Studio.app`** (or run `./start.sh`) and click **Allow** wh
 | :---: | :--- |
 | `Space` | Play / Pause YouTube karaoke track |
 | `T` | Instant click-free toggle: **Talk (Clean Voice)** ↔ **Sing (Full Vocal FX)** |
+| `B` *(Hold)* | Loudness-matched **A/B Original** comparison |
 | `R` | Start / Stop recording |
 
 ---

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vocal Studio Console</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=3.1" />
+  <link rel="stylesheet" href="/static/style.css?v=3.2" />
 </head>
 <body>
   <header class="topbar">
@@ -24,6 +24,8 @@
     <div class="mode-bar" id="mode-bar"></div>
 
     <div class="actions">
+      <button id="btn-auto-enhance" class="btn amber" title="Quét 4 giây giọng nói và tự cân chỉnh chất phòng thu">✨ Auto-Enhance</button>
+      <button id="btn-ab-hold" class="btn" title="Giữ nút hoặc phím B để nghe so sánh giọng gốc cân bằng âm lượng">B: Nghe gốc</button>
       <button id="btn-talk" class="btn" title="Phím tắt: T">Đang hát (FX)</button>
       <button id="btn-mon-mic" class="btn" title="Tắt mic trong tai nghe kiểm âm">Nghe Mic</button>
       <button id="btn-rec-src" class="btn green-soft" title="Chuyển nguồn thu âm">Chỉ thu giọng</button>
@@ -152,11 +154,28 @@
 
     <!-- RIGHT: VOCAL FX RACK -->
     <div class="col-fx">
-      <!-- VOICE ISOLATION & TONE -->
+      <!-- VOICE ISOLATION & STUDIO VOICE -->
       <section class="panel">
         <div class="panel-head">
-          <span>LỌC TẠP ÂM & GIỌNG NÓI</span>
-          <button id="btn-voice-only" class="pill green">Chỉ giọng nói: ON</button>
+          <span>STUDIO VOICE & LỌC TẠP ÂM</span>
+          <div class="row-inline">
+            <button id="btn-dehum" class="pill green" title="Cắt ù điện 50/100/150Hz">De-Hum</button>
+            <button id="btn-voice-only" class="pill green">Chỉ giọng nói: ON</button>
+          </div>
+        </div>
+
+        <div id="voice-health-box" class="health-box hidden">
+          <div id="voice-diag-text" class="diag-text"></div>
+          <div id="voice-health-pills" class="health-pills"></div>
+        </div>
+
+        <div class="seg-row" id="voice-styles">
+          <button data-vstyle="neutral" class="seg-btn active">Neutral</button>
+          <button data-vstyle="broadcast" class="seg-btn">Broadcast</button>
+          <button data-vstyle="warm" class="seg-btn">Warm</button>
+          <button data-vstyle="crisp" class="seg-btn">Crisp</button>
+          <button data-vstyle="clear" class="seg-btn">Clear</button>
+          <button data-vstyle="dense" class="seg-btn">Dense</button>
         </div>
 
         <div class="sliders-2">
@@ -173,19 +192,51 @@
             <input id="sl-gate" type="range" min="-70" max="-10" step="1" value="-38" />
           </div>
           <div class="slider-item">
-            <div class="slider-lbl"><span>Nén & Đẩy giọng</span><span id="val-comp" class="mono">45%</span></div>
+            <div class="slider-lbl"><span>Auto-Leveler (Đều)</span><span id="val-leveler" class="mono">35%</span></div>
+            <input id="sl-leveler" type="range" min="0" max="1" step="0.01" value="0.35" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>De-Plosive (Bụp hơi)</span><span id="val-deplosive" class="mono">35%</span></div>
+            <input id="sl-deplosive" type="range" min="0" max="1" step="0.01" value="0.35" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>De-Reverb (Khô phòng)</span><span id="val-dereverb" class="mono">0%</span></div>
+            <input id="sl-dereverb" type="range" min="0" max="1" step="0.01" value="0" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Nén giọng (Comp)</span><span id="val-comp" class="mono">45%</span></div>
             <input id="sl-comp" type="range" min="0" max="1" step="0.01" value="0.45" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Ấm Analog (Sat)</span><span id="val-sat" class="mono">8%</span></div>
+            <input id="sl-sat" type="range" min="0" max="1" step="0.01" value="0.08" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Cắt chói (De-Harsh)</span><span id="val-deharsh" class="mono">20%</span></div>
+            <input id="sl-deharsh" type="range" min="0" max="1" step="0.01" value="0.20" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Độ thoáng (Air)</span><span id="val-air" class="mono">15%</span></div>
+            <input id="sl-air" type="range" min="0" max="1" step="0.01" value="0.15" />
           </div>
         </div>
 
-        <div class="sliders-3">
+        <div class="sliders-5">
           <div class="slider-item">
-            <div class="slider-lbl"><span>Bass (Ấm)</span><span id="val-eq-low" class="mono">-1.0</span></div>
+            <div class="slider-lbl"><span>Bass</span><span id="val-eq-low" class="mono">-1.0</span></div>
             <input id="sl-eq-low" type="range" min="-12" max="12" step="0.5" value="-1" />
           </div>
           <div class="slider-item">
-            <div class="slider-lbl"><span>Mid (Rõ)</span><span id="val-eq-mid" class="mono">+1.5</span></div>
+            <div class="slider-lbl"><span>Đục 400</span><span id="val-eq-lowmid" class="mono">-1.5</span></div>
+            <input id="sl-eq-lowmid" type="range" min="-12" max="12" step="0.5" value="-1.5" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Mid</span><span id="val-eq-mid" class="mono">+1.5</span></div>
             <input id="sl-eq-mid" type="range" min="-12" max="12" step="0.5" value="1.5" />
+          </div>
+          <div class="slider-item">
+            <div class="slider-lbl"><span>Rõ 3.2k</span><span id="val-eq-pres" class="mono">+1.5</span></div>
+            <input id="sl-eq-pres" type="range" min="-12" max="12" step="0.5" value="1.5" />
           </div>
           <div class="slider-item">
             <div class="slider-lbl"><span>Treble</span><span id="val-eq-high" class="mono">+2.0</span></div>
@@ -313,6 +364,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=3.1"></script>
+  <script src="/static/app.js?v=3.2"></script>
 </body>
 </html>

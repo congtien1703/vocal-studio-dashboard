@@ -16,6 +16,7 @@ ReverbStyle = Literal["room", "hall", "plate"]
 SoloChannel = Literal["none", "vocal", "music"]
 AudioSourceMode = Literal["original", "beat"]
 RecordSource = Literal["vocal_only", "master_mix"]
+VoiceStyle = Literal["neutral", "broadcast", "warm", "crisp", "clear", "dense"]
 
 
 class AutoTuneParams(BaseModel):
@@ -42,11 +43,21 @@ class ToneParams(BaseModel):
     gate_threshold_db: float = Field(default=-38.0, ge=-70.0, le=-10.0)
     noise_reduction: float = Field(default=0.45, ge=0.0, le=1.0)
     voice_only_filter: bool = True
+    voice_style: VoiceStyle = "neutral"
+    de_hum: bool = True
+    de_plosive: float = Field(default=0.35, ge=0.0, le=1.0)
+    de_reverb: float = Field(default=0.0, ge=0.0, le=1.0)
+    auto_leveler: float = Field(default=0.35, ge=0.0, le=1.0)
     eq_low_db: float = Field(default=-1.0, ge=-12.0, le=12.0)
+    eq_low_mid_db: float = Field(default=-1.5, ge=-12.0, le=12.0)
     eq_mid_db: float = Field(default=1.5, ge=-12.0, le=12.0)
+    eq_presence_db: float = Field(default=1.5, ge=-12.0, le=12.0)
     eq_high_db: float = Field(default=2.0, ge=-12.0, le=12.0)
     compressor_amount: float = Field(default=0.45, ge=0.0, le=1.0)
     deesser_amount: float = Field(default=0.35, ge=0.0, le=1.0)
+    de_harsh: float = Field(default=0.20, ge=0.0, le=1.0)
+    saturation: float = Field(default=0.08, ge=0.0, le=1.0)
+    air_amount: float = Field(default=0.15, ge=0.0, le=1.0)
 
 
 class MixerParams(BaseModel):
@@ -119,12 +130,14 @@ class TelemetryFrame(BaseModel):
     is_recording: bool = False
     record_sec: float = 0.0
     talk_mode: bool = False
+    bypass_ab: bool = False
 
 
 class StudioState(BaseModel):
     active_mode: ModeName = "hat_live"
     config: ModeConfig = Field(default_factory=ModeConfig)
     talk_mode: bool = False
+    bypass_ab: bool = False
     routing: RoutingStatus = Field(default_factory=RoutingStatus)
     track: TrackInfo | None = None
     bpm_override: float | None = None
